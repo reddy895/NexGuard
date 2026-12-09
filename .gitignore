@@ -35,11 +35,11 @@ models/**/*.pkl
 models/**/*.npz
 
 # Datasets and generated features (large, not source-controlled)
-data/
-!data/README.md
-datasets/
-dataset/
-dataset_processed/
+/data/*
+!/data/README.md
+/datasets/
+/dataset/
+/dataset_processed/
 
 # Runtime storage (incidents, snapshots, logs, dispatch state)
 storage/**
