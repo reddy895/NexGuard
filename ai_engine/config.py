@@ -200,7 +200,7 @@ def load_settings(env_file: str | os.PathLike | None = None) -> Settings:
         dispatch_retries=_env_int("NEXGUARD_DISPATCH_RETRIES", 3),
         dispatch_retry_seconds=_env_float("NEXGUARD_DISPATCH_RETRY_SECONDS", 15.0),
         storage_dir=_resolve(_env("NEXGUARD_STORAGE_DIR", "storage")),
-        evidence_dir=_resolve(_env("NEXGUARD_EVIDENCE_DIR", "storage/incidents")),
+        evidence_dir=_resolve(_env("NEXGUARD_EVIDENCE_DIR", "storage/evidence")),
     )
     return settings
 

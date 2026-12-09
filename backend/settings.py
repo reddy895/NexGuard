@@ -82,7 +82,7 @@ def load_backend_settings(env_file: str | os.PathLike | None = None) -> BackendS
     return BackendSettings(
         api_key=_env("NEXGUARD_API_KEY", "change-me-shared-local-key"),
         storage_dir=storage,
-        incidents_dir=_path("NEXGUARD_EVIDENCE_DIR", "storage/incidents"),
+        incidents_dir=_path("NEXGUARD_INCIDENTS_DIR", "storage/incidents"),
         host=_env("NEXGUARD_BACKEND_HOST", "127.0.0.1"),
         port=_int("NEXGUARD_BACKEND_PORT", 8000),
         dry_run=_bool("NEXGUARD_DRY_RUN", True),

@@ -42,9 +42,16 @@ models/**/*.npz
 /dataset_processed/
 
 # Runtime storage (incidents, snapshots, logs, dispatch state)
-storage/**
-!storage/incidents/.gitkeep
-!storage/logs/.gitkeep
+/storage/*
+!/storage/incidents/
+!/storage/evidence/
+!/storage/logs/
+/storage/incidents/*
+!/storage/incidents/.gitkeep
+/storage/evidence/*
+!/storage/evidence/.gitkeep
+/storage/logs/*
+!/storage/logs/.gitkeep
 *.log
 
 # Node / WhatsApp

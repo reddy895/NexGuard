@@ -20,7 +20,7 @@ class EvidenceError(RuntimeError):
 
 
 class EvidenceWriter:
-    def __init__(self, evidence_dir: str | Path = "storage/incidents", max_supporting_frames: int = 4) -> None:
+    def __init__(self, evidence_dir: str | Path = "storage/evidence", max_supporting_frames: int = 4) -> None:
         self.evidence_dir = Path(evidence_dir)
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         self.max_supporting_frames = int(max_supporting_frames)
