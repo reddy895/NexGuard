@@ -56,9 +56,8 @@ models/**/*.npz
 
 # Node / WhatsApp
 node_modules/
-package-lock.json
-whatsapp_service/session/**
-!whatsapp_service/session/.gitkeep
+/whatsapp_service/session/*
+!/whatsapp_service/session/.gitkeep
 whatsapp_service/.wwebjs_auth/
 whatsapp_service/.wwebjs_cache/
 
