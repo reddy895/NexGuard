@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     manifest = prepare_dataset(args.raw, args.out, args.seed, hash_files=not args.no_hash)
-    print(f"tuples: {manifest['total_frames']} frames, fingerprint {manifest['fingerprint'][:16]}...")
+    print(f"dataset: {manifest['total_frames']} frames, fingerprint {manifest['fingerprint'][:16]}...")
     for split_name, summary in manifest["splits"].items():
         print(
             f"  {split_name:5s}: {summary['frames']:4d} frames / {summary['source_count']:2d} sources "
