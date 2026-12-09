@@ -90,6 +90,23 @@ class SpatialAccidentClassifier:
             )
         return results
 
+
+    @torch.no_grad()
+    def analyze(self, frame_bgr: np.ndarray) -> dict:
+        """Single forward pass returning probabilities plus the backbone embedding."""
+        tensor = self._tensor(frame_bgr).unsqueeze(0).to(self.device)
+        features = self.model.forward_features(tensor)
+        logits = self.model.classifier(features)
+        probabilities = torch.softmax(logits.float(), dim=1)[0].cpu().tolist()
+        accident_probability = float(probabilities[1])
+        return {
+            "accident_probability": accident_probability,
+            "normal_probability": float(probabilities[0]),
+            "label": int(accident_probability >= self.threshold),
+            "probabilities": probabilities,
+            "embedding": features.float().cpu().numpy()[0],
+        }
+
     @torch.no_grad()
     def embed(self, frame_bgr: np.ndarray) -> np.ndarray:
         tensor = self._tensor(frame_bgr).unsqueeze(0).to(self.device)
