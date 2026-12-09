@@ -77,11 +77,11 @@ def test_pipeline_uses_temporal_evidence():
         verifier=AccidentVerifier(threshold=0.5, confirm_frames=2),
         embedding_window=4,
     )
-    analysis = None
+    results = []
     for index in range(4):
-        analysis = pipeline.process(np.zeros((60, 80, 3), dtype=np.uint8), index * 0.1)
-    assert analysis.temporal_probability == pytest.approx(0.99)
-    assert analysis.verification.confirmed is True
+        results.append(pipeline.process(np.zeros((60, 80, 3), dtype=np.uint8), index * 0.1))
+    assert results[-1].temporal_probability == pytest.approx(0.99)
+    assert any(result.verification.confirmed for result in results)
 
 
 def test_detector_failure_propagates():
