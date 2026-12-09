@@ -1,0 +1,32 @@
+# =============================================================================
+# NexGuard temporal accident classifier training (GRU over frame embeddings)
+# =============================================================================
+manifest: data/processed/splits.json
+sequences: data/processed/sequences.jsonl
+data_root: data
+spatial_checkpoint: models/accident_spatial.pt
+output: models/accident_temporal.pt
+reports_dir: storage/logs/training/temporal
+
+sequence:
+  window: 12
+  # Precomputed embeddings are cached here (git-ignored)
+  cache_dir: data/processed/embeddings
+
+model:
+  input_dim: 576
+  hidden_dim: 128
+  num_layers: 1
+  dropout: 0.2
+  bidirectional: false
+
+training:
+  epochs: 20
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  seed: 42
+  patience: 5
+  label_smoothing: 0.05
+
+device: auto
