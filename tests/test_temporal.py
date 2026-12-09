@@ -30,6 +30,7 @@ def test_temporal_checkpoint_roundtrip(tmp_path):
     save_temporal_checkpoint(path, model, {"window": 8, "hidden_dim": 128})
     loaded, metadata = load_temporal_checkpoint(path)
     assert metadata["window"] == 8
+    model.eval()
     features = torch.randn(2, 8, 576)
     with torch.no_grad():
         assert torch.allclose(model(features), loaded(features))
