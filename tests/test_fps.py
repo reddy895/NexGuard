@@ -6,12 +6,12 @@ from ai_engine.inference.fps import FpsLimiter, RollingAverage, RollingFps
 
 
 def test_fps_limiter_enforces_interval_and_caps():
-    limiter = FpsLimiter(max_fps=100)
+    limiter = FpsLimiter(max_fps=20)
     started = time.monotonic()
-    for _ in range(5):
+    for _ in range(4):
         limiter.wait()
     elapsed = time.monotonic() - started
-    assert elapsed >= 4 * limiter.interval * 0.8
+    assert elapsed >= 3 * limiter.interval * 0.8
     with pytest.raises(ValueError):
         FpsLimiter(max_fps=25)
     with pytest.raises(ValueError):
