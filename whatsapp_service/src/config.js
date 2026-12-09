@@ -27,11 +27,11 @@ function normalizeTarget(value) {
 function loadConfig(env = process.env) {
   const dryRun = bool(env.WHATSAPP_DRY_RUN, true);
   const config = {
-    port: integer(env.WHATSAPP_SERVICE_PORT, 8001),
+    port: integer(env.WHATSAPP_SERVICE_PORT || env.WHATSAPP_PORT, 8001),
     host: env.WHATSAPP_SERVICE_HOST || '127.0.0.1',
     apiKey: env.WHATSAPP_API_KEY || env.NEXGUARD_API_KEY || '',
     dryRun,
-    target: normalizeTarget(env.WHATSAPP_TARGET_NUMBER || ''),
+    target: normalizeTarget(env.WHATSAPP_TARGET_NUMBER || env.WHATSAPP_TARGET || ''),
     sessionDir: path.resolve(ROOT, env.WHATSAPP_SESSION_DIR || 'whatsapp_service/session'),
     chromePath: env.WHATSAPP_CHROME_PATH || '/usr/bin/google-chrome',
     ackTimeoutMs: integer(env.WHATSAPP_ACK_TIMEOUT_MS, 5000),
