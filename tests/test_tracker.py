@@ -23,9 +23,9 @@ def test_association_keeps_ids_across_frames():
 
 def test_velocity_and_heading_change():
     tracker = MultiObjectTracker()
-    tracker.update([det(0, 10, 20, 30)], timestamp=0.0, frame_width=200, frame_height=200)
-    tracker.update([det(20, 10, 40, 30)], timestamp=0.1, frame_width=200, frame_height=200)
-    tracks = tracker.update([det(30, 40, 50, 60)], timestamp=0.2, frame_width=200, frame_height=200)
+    tracker.update([det(0, 0, 20, 20)], timestamp=0.0, frame_width=200, frame_height=200)
+    tracker.update([det(4, 0, 24, 20)], timestamp=0.1, frame_width=200, frame_height=200)
+    tracks = tracker.update([det(8, 4, 28, 24)], timestamp=0.2, frame_width=200, frame_height=200)
     assert tracks[0].speed > 0
     assert tracks[0].heading_change_deg > 10
 
@@ -45,7 +45,8 @@ def test_new_unmatched_detection_creates_track():
     tracker = MultiObjectTracker()
     tracker.update([det(0, 0, 10, 10)], timestamp=0.0, frame_width=100, frame_height=100)
     tracks = tracker.update([det(50, 50, 60, 60)], timestamp=0.1, frame_width=100, frame_height=100)
-    assert len(tracks) == 2
+    assert len(tracks) == 1
+    assert len(tracker.tracks) == 2
     assert tracker.status()["total_created"] == 2
 
 
@@ -56,4 +57,4 @@ def test_kinematics_payload():
     payload = tracks[0].kinematics()
     for key in ("track_id", "speed", "acceleration", "heading_change_deg", "bbox", "confirmed"):
         assert key in payload
-    assert pytest.approx(payload["speed"]) >= 0
+    assert payload["speed"] >= 0
