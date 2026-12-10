@@ -71,7 +71,9 @@ def test_overlay_renders_red_involved_and_green_normal_vehicles() -> None:
             whatsapp_status="DISCONNECTED",
             lifecycle_state=IncidentLifecycleState.VEHICLE_DAMAGE_TRACKING,
             involved_tracks={7: inc},
+            suspected_tracks=set(),
             primary_incident=inc,
+            dispatch_status="ALERT_PENDING",
             snapshot_notice="Snapshot saved",
         ),
     )
@@ -79,6 +81,39 @@ def test_overlay_renders_red_involved_and_green_normal_vehicles() -> None:
     # Involved track 7 border is RED (R > G), unrelated track 12 remains GREEN (G > R)
     assert out2[120, 100, 2] > out2[120, 100, 1]
     assert out2[130, 420, 1] > out2[130, 420, 2]
+
+    # Test AMBER/YELLOW suspected vehicle highlight (B=0, G=200, R=255)
+    suspected_dec = AccidentDecision(
+        spatial_prob=0.80,
+        temporal_prob=0.80,
+        kinematic_score=0.0,
+        combined_confidence=0.46,
+        motion_state="SUDDEN_BRAKING",
+        accident_status="SUSPECTED",
+        confirmed_now=False,
+        consecutive_hits=1,
+        involved_track_ids=(),
+        suspected_track_ids=(12,),
+    )
+    out3 = render_surveillance_overlay(
+        frame,
+        tracks,
+        suspected_dec,
+        OverlayState(
+            "CAM-01",
+            "Gate 1",
+            processing_fps=19.0,
+            avg_latency_ms=12.0,
+            source_fps=0.0,
+            whatsapp_status="CONNECTED",
+            lifecycle_state=IncidentLifecycleState.POTENTIAL_ACCIDENT,
+            involved_tracks={},
+            suspected_tracks={12},
+        ),
+    )
+    # Track 12 bottom border (y=260) is AMBER (R=255, G=200, B=0) while Track 7 stays GREEN
+    assert out3[260, 420, 2] > out3[260, 420, 0] and out3[260, 420, 1] >= 180
+    assert out3[240, 100, 1] > out3[240, 100, 2]
 
 
 def test_letterbox_preserves_aspect_ratio_without_distortion() -> None:

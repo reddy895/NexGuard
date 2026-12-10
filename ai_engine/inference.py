@@ -96,7 +96,9 @@ class InferenceEngine:
             device=settings.resolved_device(),
             assess_interval_frames=settings.damage_assess_interval_frames,
         )
-        self.incident_manager = incident_manager or IncidentManager()
+        self.incident_manager = incident_manager or IncidentManager(
+            incident_cooldown_seconds=settings.alert_cooldown_seconds,
+        )
         self.window = WindowController(self.WINDOW_NAME, start_fullscreen=start_fullscreen)
         self.alert_bridge = alert_bridge
         self._on_incident = on_incident
@@ -120,6 +122,7 @@ class InferenceEngine:
         self._last_tracks: list[TrackState] = []
         self._last_decision: AccidentDecision | None = None
         self._last_raw_frame: np.ndarray | None = None
+        self._last_suspected_tracks: set[int] = set()
 
     def setup(self) -> None:
         self.settings.require_valid()
@@ -180,6 +183,20 @@ class InferenceEngine:
         return "DISCONNECTED"
 
     def _overlay_state(self, paused: bool = False) -> OverlayState:
+        primary = self.incident_manager.primary_active_incident()
+        if primary is not None:
+            if primary.alert_dispatched:
+                disp = "ALERT_DISPATCHED"
+            elif primary.alert_pending:
+                disp = "ALERT_PENDING"
+            else:
+                disp = primary.state.value
+        elif self.incident_manager.history:
+            last_h = self.incident_manager.history[-1]
+            disp = "ALERT_DISPATCHED" if last_h.alert_dispatched else "ALERT_PENDING"
+        else:
+            disp = "IDLE"
+
         return OverlayState(
             camera_id=self.settings.camera_id,
             camera_location=self.settings.camera_location,
@@ -189,7 +206,9 @@ class InferenceEngine:
             whatsapp_status=self._get_whatsapp_status(),
             lifecycle_state=self.incident_manager.current_state(),
             involved_tracks=self.incident_manager.active_involved_track_map(),
-            primary_incident=self.incident_manager.primary_active_incident(),
+            suspected_tracks=self._last_suspected_tracks,
+            primary_incident=primary,
+            dispatch_status=disp,
             paused=paused,
             fullscreen=self.window.fullscreen,
             snapshot_notice=self._snapshot_notice,
@@ -256,13 +275,25 @@ class InferenceEngine:
                 self.damage_assessor.clear_track(tid)
 
         # 2. Register newly confirmed collision or update existing active incident
+        self._last_suspected_tracks = (
+            set(decision.suspected_track_ids) if decision.accident_status == "SUSPECTED" else set()
+        )
         new_incident: ManagedIncident | None = None
         if decision.accident_status == "CONFIRMED" and tracks:
             involved = select_accident_involved_tracks(tracks, kinematics, frame.shape)
             if involved:
+                fh, fw = frame.shape[:2]
+                by_id = {t.track_id: t for t in tracks}
+                centers = [by_id[tid].center for tid in involved if tid in by_id]
+                centroid = (
+                    (sum(c[0] for c in centers) / len(centers) / max(fw, 1), sum(c[1] for c in centers) / len(centers) / max(fh, 1))
+                    if centers
+                    else None
+                )
                 inc, is_new = self.incident_manager.register_confirmation(
                     involved_track_ids=involved,
                     confidence=decision.combined_confidence,
+                    centroid=centroid,
                 )
                 if is_new:
                     new_incident = inc
