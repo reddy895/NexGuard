@@ -281,12 +281,32 @@ class EmergencyDispatcher {
         if (item.dispatch_status === 'FAILED') continue;
         if (!force && item.next_retry_at && Date.parse(item.next_retry_at) > nowMs) continue;
         try {
-          const payload = item.message_payload || { incident_id: item.incident_id };
-          const attach = item.snapshot_path ? { imagePath: item.snapshot_path } : {};
+          const payload = item.message_payload || {
+            incident_id: item.incident_id,
+            camera_id: item.camera_id,
+            camera_location: item.camera_location,
+            confidence: item.confidence,
+            involved_track_ids: item.involved_track_ids,
+            damage_assessment: item.damage_assessment,
+            timestamp: item.timestamp,
+          };
+          const snap = item.snapshot_path || (payload && payload.snapshot_path) || null;
+          const attach = snap ? { imagePath: snap } : {};
           await this.dispatch(payload, attach);
           flushed += 1;
-        } catch (_) {
-          // error is logged & persisted on the pending entry
+        } catch (err) {
+          this.logger.error(`[WHATSAPP ERROR] Pending flush error for ${item.incident_id}: ${err.message}`);
+          const entry = this._pending.find((p) => p.incident_id === item.incident_id);
+          if (entry && (!entry.next_retry_at || entry.last_error !== err.message)) {
+            this._retainPending(
+              item.message_payload || item,
+              {},
+              '',
+              item.recipient || this.config.target,
+              err.message,
+              err.code === 'INVALID_PAYLOAD' ? 'FAILED' : 'QUEUED'
+            );
+          }
         }
       }
       return { flushed, remaining: this.pendingCount() };

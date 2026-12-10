@@ -273,3 +273,41 @@ test('WhatsAppWebTransport rejects missing explicit snapshot path with MISSING_E
     (err) => err.code === 'MISSING_EVIDENCE_IMAGE'
   );
 });
+
+test('EmergencyDispatcher flushPending handles legacy pending items without message_payload and logs errors without infinite tight loops', async () => {
+  const { config, base } = makeTempConfig({ target: '9591152862', maxRetryAttempts: 2 });
+  fs.mkdirSync(config.sessionDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(config.sessionDir, 'pending_incidents.json'),
+    JSON.stringify([
+      {
+        incident_id: 'NG-LEGACY-1',
+        camera_id: 'CAM-01',
+        camera_location: 'Legacy Junction',
+        confidence: 0.88,
+        timestamp: '2026-12-10 13:49:48',
+      },
+    ]),
+    'utf8'
+  );
+
+  let sentPayload = null;
+  const d = new EmergencyDispatcher({
+    config,
+    sessionManager: { state: 'READY', ready: true, authenticated: true },
+    transport: {
+      async sendAlert(args) {
+        sentPayload = args;
+        return { provider: 'mock', recipient_chat_id: args.chatId, message_id: 'msg-legacy-1', ack: 1, delivery_confirmed: true, dispatch_status: 'DELIVERED' };
+      },
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+
+  const res = await d.flushPending(false);
+  assert.equal(res.flushed, 1);
+  assert.equal(res.remaining, 0);
+  assert.ok(sentPayload.caption.includes('NG-LEGACY-1'));
+  assert.ok(sentPayload.caption.includes('88%'));
+  fs.rmSync(base, { recursive: true, force: true });
+});
