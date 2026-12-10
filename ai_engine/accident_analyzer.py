@@ -164,17 +164,16 @@ class AccidentAnalyzer:
             combined = min(1.0, max(combined, 0.60 * visual_prob + 0.40 * kin_score))
 
         # Multi-frame persistence verification
-        if combined >= self.threshold:
+        if combined >= self.threshold and vehicle_count > 0:
             self._consecutive_hits += 1
         else:
-            # Decay rather than instant drop on 1 noisy frame once suspected
             self._consecutive_hits = max(0, self._consecutive_hits - 1)
-            if self._consecutive_hits == 0:
+            if self._consecutive_hits < self.confirm_frames:
                 self._confirmed = False
 
         ts = time.monotonic() if now is None else now
         confirmed_now = False
-        if self._consecutive_hits >= self.confirm_frames:
+        if self._consecutive_hits >= self.confirm_frames and combined >= self.threshold and vehicle_count > 0:
             if not self._confirmed:
                 cooldown_ok = (
                     self._last_alert_at is None or (ts - self._last_alert_at) >= self.cooldown_seconds
@@ -184,7 +183,7 @@ class AccidentAnalyzer:
                     confirmed_now = True
                     self._last_alert_at = ts
             status = "CONFIRMED"
-        elif self._consecutive_hits >= 1 or combined >= self.threshold * 0.85:
+        elif self._consecutive_hits >= 1 or (combined >= self.threshold * 0.85 and vehicle_count > 0):
             status = "SUSPECTED"
         else:
             status = "NONE"

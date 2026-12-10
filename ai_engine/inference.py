@@ -257,16 +257,17 @@ class InferenceEngine:
 
         # 2. Register newly confirmed collision or update existing active incident
         new_incident: ManagedIncident | None = None
-        if decision.accident_status == "CONFIRMED":
+        if decision.accident_status == "CONFIRMED" and tracks:
             involved = select_accident_involved_tracks(tracks, kinematics, frame.shape)
-            inc, is_new = self.incident_manager.register_confirmation(
-                involved_track_ids=involved,
-                confidence=decision.combined_confidence,
-            )
-            if is_new:
-                new_incident = inc
-                self.active_incident_id = inc.incident_id
-                self._assess_incident_damage(frame, tracks, inc, force=True)
+            if involved:
+                inc, is_new = self.incident_manager.register_confirmation(
+                    involved_track_ids=involved,
+                    confidence=decision.combined_confidence,
+                )
+                if is_new:
+                    new_incident = inc
+                    self.active_incident_id = inc.incident_id
+                    self._assess_incident_damage(frame, tracks, inc, force=True)
 
         # 3. Assess damage on ongoing active accident tracks (throttled per track_id)
         for inc in self.incident_manager.active_incidents:
