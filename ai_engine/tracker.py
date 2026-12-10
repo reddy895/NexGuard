@@ -187,7 +187,7 @@ class ByteTracker:
 def assess_kinematics(
     tracks: list[TrackState],
     frame_shape: tuple[int, ...],
-    decel_thresh: float = 0.012,
+    decel_thresh: float = 0.007,
     proximity_norm_thresh: float = 0.11,
     overlap_iou_thresh: float = 0.06,
 ) -> KinematicAssessment:
