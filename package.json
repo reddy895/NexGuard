@@ -1,0 +1,23 @@
+{
+  "name": "nexguard",
+  "version": "2.0.0",
+  "private": true,
+  "description": "NexGuard 2.0 — Ubuntu CCTV Accident Detection & WhatsApp Emergency Notification System",
+  "main": "whatsapp_service/bot.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "backend": "node whatsapp_service/bot.js",
+    "whatsapp:status": "node whatsapp_service/status.js",
+    "test": "node --test whatsapp_service/test/*.test.js",
+    "check": "node --check whatsapp_service/config.js && node --check whatsapp_service/formatter.js && node --check whatsapp_service/qr_auth.js && node --check whatsapp_service/dispatcher.js && node --check whatsapp_service/bot.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "multer": "^2.0.2",
+    "qrcode-terminal": "^0.12.0",
+    "whatsapp-web.js": "^1.34.8"
+  }
+}
