@@ -49,7 +49,12 @@ function createServer({ config, sessionManager, dispatcher }) {
       authenticated: Boolean(sessionManager.authenticated),
       production_dispatch: Boolean(config.productionDispatch),
       test_mode: Boolean(config.testMode),
+      target_configured: Boolean(config.target && !/x/i.test(config.target)),
+      target_display: config.targetDisplay || config.target,
       pending_incidents: dispatcher.pendingCount(),
+      last_error: sessionManager.lastError || null,
+      last_ready_at: sessionManager.lastReadyAt || null,
+      checked_at: new Date().toISOString(),
     });
   });
 

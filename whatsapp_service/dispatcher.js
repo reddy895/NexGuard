@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { validateRecipient } = require('./config');
+const { normalizeRecipient, validateRecipient } = require('./config');
 const { formatIncidentMessage } = require('./formatter');
 
 class DispatchError extends Error {
@@ -43,7 +43,7 @@ class WhatsAppWebTransport {
     });
   }
 
-  async sendAlert({ chatId, caption, imagePath, imageBuffer, imageMime, imageName }) {
+  async sendAlert({ digits, chatId, caption, imagePath, imageBuffer, imageMime, imageName }) {
     if (!this.session.ready || !this.session.client) {
       throw new DispatchError(
         `WhatsApp session is not ready (state=${this.session.state})`,
@@ -55,6 +55,19 @@ class WhatsAppWebTransport {
     this._bindAckListener();
     const { MessageMedia } = this.wwebjs || require('whatsapp-web.js');
 
+    let resolvedChatId = chatId;
+    if (digits && typeof this.session.client.getNumberId === 'function') {
+      const numberId = await this.session.client.getNumberId(digits);
+      if (!numberId) {
+        throw new DispatchError(
+          `Recipient +${digits} is not registered on WhatsApp`,
+          'UNREGISTERED_RECIPIENT',
+          400
+        );
+      }
+      resolvedChatId = numberId._serialized || chatId;
+    }
+
     let media = null;
     if (imageBuffer && imageBuffer.length > 0) {
       media = new MessageMedia(imageMime || 'image/jpeg', imageBuffer.toString('base64'), imageName || 'incident.jpg');
@@ -63,8 +76,8 @@ class WhatsAppWebTransport {
     }
 
     const sent = media
-      ? await this.session.client.sendMessage(chatId, media, { caption })
-      : await this.session.client.sendMessage(chatId, caption);
+      ? await this.session.client.sendMessage(resolvedChatId, media, { caption })
+      : await this.session.client.sendMessage(resolvedChatId, caption);
 
     const msgId = sent && sent.id ? sent.id._serialized : null;
     let ackStatus = null;
@@ -80,8 +93,10 @@ class WhatsAppWebTransport {
 
     return {
       provider: 'whatsapp-web.js',
+      recipient_chat_id: resolvedChatId,
       message_id: msgId,
       ack: ackStatus,
+      delivery_confirmed: ackStatus !== null && ackStatus >= 1,
     };
   }
 }
@@ -178,7 +193,7 @@ class EmergencyDispatcher {
     }
 
     const messageText = formatIncidentMessage(incident);
-    const targetOverride = incident.target || this.config.target;
+    const targetOverride = normalizeRecipient(incident.target || this.config.target);
     const recipient = validateRecipient(targetOverride);
 
     if (this.config.testMode || !this.config.productionDispatch) {
@@ -215,6 +230,7 @@ class EmergencyDispatcher {
 
     try {
       const result = await this.transport.sendAlert({
+        digits: targetOverride,
         chatId: recipient.chatId,
         caption: messageText,
         imagePath: attachment.imagePath,
@@ -227,9 +243,11 @@ class EmergencyDispatcher {
         status: 'sent',
         incident_id: id,
         recipient: targetOverride,
+        recipient_chat_id: result.recipient_chat_id || recipient.chatId,
         provider: result.provider,
         message_id: result.message_id,
         ack: result.ack,
+        delivery_confirmed: Boolean(result.delivery_confirmed),
         has_image: Boolean(attachment.imageBuffer || attachment.imagePath),
         sent_at: new Date().toISOString(),
       };

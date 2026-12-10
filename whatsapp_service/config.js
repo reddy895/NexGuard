@@ -54,18 +54,22 @@ function loadConfig(env = process.env) {
 
   const target = normalizeRecipient(env.WHATSAPP_TARGET || env.WHATSAPP_TARGET_NUMBER || '9591152862');
   const testMode = parseBool(env.NEXGUARD_TEST_MODE, false);
-  const productionDispatch = parseBool(env.WHATSAPP_PRODUCTION_DISPATCH, false);
+  const rawProd = env.WHATSAPP_PRODUCTION_DISPATCH;
+  const productionDispatchExplicit = rawProd !== undefined && rawProd !== null && String(rawProd).trim() !== '';
+  const productionDispatch = testMode ? false : parseBool(rawProd, true);
 
   return {
     host: env.WHATSAPP_IPC_HOST || env.WHATSAPP_SERVICE_HOST || '127.0.0.1',
     port: Number(env.WHATSAPP_IPC_PORT || env.WHATSAPP_SERVICE_PORT || 8001),
     apiKey: env.WHATSAPP_API_KEY || env.NEXGUARD_API_KEY || 'change-me-local-ipc-key',
     target,
+    targetDisplay: formatInternationalPhone(target),
     sessionDir,
     logsDir,
     chromePath: env.WHATSAPP_CHROME_PATH || '/usr/bin/google-chrome',
     testMode,
     productionDispatch,
+    productionDispatchExplicit,
     maxImageBytes: Number(env.WHATSAPP_MAX_IMAGE_BYTES || 5 * 1024 * 1024),
     ackTimeoutMs: Number(env.WHATSAPP_ACK_TIMEOUT_MS || 5000),
     reconnectDelayMs: Number(env.WHATSAPP_RECONNECT_DELAY_MS || 4000),

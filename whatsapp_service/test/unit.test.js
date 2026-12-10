@@ -85,19 +85,20 @@ test('WhatsAppSessionManager tracks QR, authentication, ready, and disconnect st
   await mgr.start();
   fakeClient = mgr.client;
   assert.equal(qrPrinted, 'FAKE_QR_PAYLOAD');
-  assert.equal(mgr.state, 'waiting_qr');
+  assert.equal(mgr.state, 'QR_REQUIRED');
   assert.equal(mgr.ready, false);
 
   fakeClient.emit('authenticated');
-  assert.equal(mgr.state, 'authenticated');
+  assert.equal(mgr.state, 'AUTHENTICATED');
   assert.equal(mgr.authenticated, true);
+  assert.equal(mgr.ready, false);
 
   fakeClient.emit('ready');
-  assert.equal(mgr.state, 'ready');
+  assert.equal(mgr.state, 'READY');
   assert.equal(mgr.ready, true);
 
   fakeClient.emit('disconnected', 'network_lost');
-  assert.equal(mgr.state, 'disconnected');
+  assert.equal(mgr.state, 'DISCONNECTED');
   assert.equal(mgr.ready, false);
 
   await mgr.stop();

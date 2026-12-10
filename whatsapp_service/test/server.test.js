@@ -54,7 +54,7 @@ async function startTestApp(sessionManager, transport, configOverrides = {}) {
 }
 
 test('IPC server rejects unauthorized requests and retains incidents when disconnected', async () => {
-  const session = { state: 'disconnected', ready: false, authenticated: false, lastError: null };
+  const session = { state: 'DISCONNECTED', ready: false, authenticated: false, lastError: null };
   const fakeTransport = { async sendAlert() { throw new Error('should not send'); } };
   const ctx = await startTestApp(session, fakeTransport);
   try {
@@ -91,12 +91,12 @@ test('IPC server rejects unauthorized requests and retains incidents when discon
 });
 
 test('IPC server dispatches multipart image alert and deduplicates repeat incident', async () => {
-  const session = { state: 'ready', ready: true, authenticated: true, lastError: null };
+  const session = { state: 'READY', ready: true, authenticated: true, lastError: null };
   const sentCalls = [];
   const fakeTransport = {
     async sendAlert(args) {
       sentCalls.push(args);
-      return { provider: 'mock', message_id: 'msg-123', ack: 1 };
+      return { provider: 'mock', recipient_chat_id: '919876543210@c.us', message_id: 'msg-123', ack: 1, delivery_confirmed: true };
     },
   };
   const ctx = await startTestApp(session, fakeTransport);

@@ -3,6 +3,16 @@
 const fs = require('node:fs');
 const { EventEmitter } = require('node:events');
 
+const WA_STATE = Object.freeze({
+  INITIALIZING: 'INITIALIZING',
+  QR_REQUIRED: 'QR_REQUIRED',
+  AUTHENTICATED: 'AUTHENTICATED',
+  READY: 'READY',
+  DISCONNECTED: 'DISCONNECTED',
+  ERROR: 'ERROR',
+  TEST_MODE: 'TEST_MODE',
+});
+
 class WhatsAppSessionManager extends EventEmitter {
   constructor(config, deps = {}) {
     super();
@@ -12,11 +22,12 @@ class WhatsAppSessionManager extends EventEmitter {
     this.wwebjs = deps.wwebjs || null;
 
     this.client = null;
-    this.state = 'idle';
+    this.state = WA_STATE.DISCONNECTED;
     this.ready = false;
     this.authenticated = false;
     this.lastQr = null;
     this.lastError = null;
+    this.lastReadyAt = null;
     this._stopping = false;
     this._reconnectTimer = null;
   }
@@ -24,6 +35,12 @@ class WhatsAppSessionManager extends EventEmitter {
   _printBanner() {
     this.output.log('NEXGUARD WHATSAPP SERVICE');
     this.output.log('-------------------------');
+    const modeLabel = this.config.testMode
+      ? 'TEST SIMULATION (NEXGUARD_TEST_MODE=true)'
+      : this.config.productionDispatch
+        ? `PRODUCTION LIVE DISPATCH -> ${this.config.targetDisplay || this.config.target}`
+        : 'SAFE SIMULATION (WHATSAPP_PRODUCTION_DISPATCH=false)';
+    this.output.log(`Mode: ${modeLabel}`);
     this.output.log('Initializing WhatsApp...\n');
   }
 
@@ -32,9 +49,10 @@ class WhatsAppSessionManager extends EventEmitter {
     this._printBanner();
 
     if (this.config.testMode) {
-      this.state = 'test_mode';
+      this.state = WA_STATE.TEST_MODE;
       this.ready = true;
       this.authenticated = true;
+      this.lastReadyAt = new Date().toISOString();
       this.output.log('Safe test mode active (browser session disabled).');
       this.output.log('Emergency dispatcher initialized.');
       this.output.log('Listening for incident events...');
@@ -43,11 +61,11 @@ class WhatsAppSessionManager extends EventEmitter {
 
     fs.mkdirSync(this.config.sessionDir, { recursive: true });
     this._createClient();
-    this.state = 'initializing';
+    this.state = WA_STATE.INITIALIZING;
     this.output.log('Waiting for QR authentication...\n');
 
     this.client.initialize().catch((err) => {
-      this.state = 'error';
+      this.state = WA_STATE.ERROR;
       this.ready = false;
       this.lastError = err.message;
       this.output.error(`[whatsapp] Initialization error: ${err.message}`);
@@ -81,7 +99,7 @@ class WhatsAppSessionManager extends EventEmitter {
 
     this.client.on('qr', (qr) => {
       this.lastQr = qr;
-      this.state = 'waiting_qr';
+      this.state = WA_STATE.QR_REQUIRED;
       this.ready = false;
       this.authenticated = false;
       qrcode.generate(qr, { small: true });
@@ -92,7 +110,8 @@ class WhatsAppSessionManager extends EventEmitter {
     this.client.on('authenticated', () => {
       this.lastQr = null;
       this.authenticated = true;
-      this.state = 'authenticated';
+      this.ready = false; // Not ready until 'ready' event fires
+      this.state = WA_STATE.AUTHENTICATED;
       this.output.log('Authentication successful!\n');
       this.output.log('Session saved.');
       this.emit('authenticated');
@@ -101,8 +120,9 @@ class WhatsAppSessionManager extends EventEmitter {
     this.client.on('ready', () => {
       this.ready = true;
       this.authenticated = true;
-      this.state = 'ready';
+      this.state = WA_STATE.READY;
       this.lastError = null;
+      this.lastReadyAt = new Date().toISOString();
       this.output.log('Emergency dispatcher initialized.');
       this.output.log('Listening for incident events...');
       this.emit('ready');
@@ -110,7 +130,7 @@ class WhatsAppSessionManager extends EventEmitter {
 
     this.client.on('disconnected', (reason) => {
       this.ready = false;
-      this.state = 'disconnected';
+      this.state = WA_STATE.DISCONNECTED;
       this.lastError = String(reason || 'disconnected');
       this.output.warn(`[whatsapp] Disconnected: ${this.lastError}`);
       this.emit('disconnected', this.lastError);
@@ -122,9 +142,9 @@ class WhatsAppSessionManager extends EventEmitter {
     this.client.on('auth_failure', (msg) => {
       this.ready = false;
       this.authenticated = false;
-      this.state = 'auth_failure';
-      this.lastError = String(msg || 'auth_failure');
-      this.output.error(`[whatsapp] Authentication failed: ${this.lastError}`);
+      this.state = WA_STATE.ERROR;
+      this.lastError = `Authentication failed: ${msg}`;
+      this.output.error(`[whatsapp] ${this.lastError}`);
       this.emit('auth_failure', this.lastError);
     });
   }
@@ -141,10 +161,10 @@ class WhatsAppSessionManager extends EventEmitter {
           await this.client.destroy().catch(() => {});
         }
         this._createClient();
-        this.state = 'initializing';
+        this.state = WA_STATE.INITIALIZING;
         await this.client.initialize();
       } catch (err) {
-        this.state = 'error';
+        this.state = WA_STATE.ERROR;
         this.lastError = err.message;
         this.output.error(`[whatsapp] Reconnect failed: ${err.message}`);
       }
@@ -166,8 +186,8 @@ class WhatsAppSessionManager extends EventEmitter {
       }
       this.client = null;
     }
-    this.state = 'stopped';
+    this.state = WA_STATE.DISCONNECTED;
   }
 }
 
-module.exports = { WhatsAppSessionManager };
+module.exports = { WA_STATE, WhatsAppSessionManager };
