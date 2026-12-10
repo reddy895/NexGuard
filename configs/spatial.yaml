@@ -1,0 +1,25 @@
+manifest: data/processed/splits.json
+output: models/accident_spatial.pt
+reports_dir: storage/logs/training/spatial
+
+model:
+  architecture: mobilenet_v3_small
+  pretrained: true
+  image_size: 224
+  num_classes: 2
+  dropout: 0.25
+
+training:
+  epochs: 15
+  # 0 = automatic hardware/VRAM-aware selection
+  batch_size: 0
+  learning_rate: 0.0005
+  weight_decay: 0.0002
+  warmup_epochs: 1
+  workers: 2
+  seed: 42
+  patience: 5
+  label_smoothing: 0.05
+  grad_accum_steps: 1
+
+device: auto

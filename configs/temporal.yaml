@@ -1,0 +1,25 @@
+manifest: data/processed/splits.json
+sequences: data/processed/sequences.jsonl
+spatial_checkpoint: models/accident_spatial.pt
+output: models/accident_temporal.pt
+reports_dir: storage/logs/training/temporal
+cache_dir: data/processed/embeddings
+
+model:
+  input_dim: 576
+  hidden_dim: 128
+  num_layers: 1
+  dropout: 0.25
+  bidirectional: false
+  window: 12
+
+training:
+  epochs: 25
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0002
+  seed: 42
+  patience: 6
+  label_smoothing: 0.05
+
+device: auto
