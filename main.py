@@ -57,17 +57,25 @@ def run_surveillance_session(
     headless: bool = False,
     max_frames: int | None = None,
 ) -> int:
-    """Execute the surveillance session using InferenceEngine."""
+    """Execute the surveillance session using InferenceEngine and AlertBridge."""
+    from ai_engine.alert_bridge import AlertBridge
     from ai_engine.inference import InferenceEngine
 
+    bridge = AlertBridge(settings=settings)
+    bridge.refresh_health_once()
+    bridge.start()
     engine = InferenceEngine(
         settings=settings,
         source=selected.spec.raw,
         headless=headless,
         realtime_playback=selected.realtime_playback,
         max_frames=max_frames,
+        alert_bridge=bridge,
     )
-    return engine.run()
+    try:
+        return engine.run()
+    finally:
+        bridge.stop()
 
 
 def main(
@@ -142,3 +150,4 @@ def main(
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
