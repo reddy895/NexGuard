@@ -52,6 +52,7 @@ function createServer({ config, sessionManager, dispatcher }) {
       target_configured: Boolean(config.target && !/x/i.test(config.target)),
       target_display: config.targetDisplay || config.target,
       pending_incidents: dispatcher.pendingCount(),
+      failed_incidents: typeof dispatcher.failedCount === 'function' ? dispatcher.failedCount() : 0,
       last_error: sessionManager.lastError || null,
       last_ready_at: sessionManager.lastReadyAt || null,
       checked_at: new Date().toISOString(),
@@ -68,6 +69,7 @@ function createServer({ config, sessionManager, dispatcher }) {
       test_mode: Boolean(config.testMode),
       target_configured: Boolean(config.target && !/x/i.test(config.target)),
       pending_incidents: dispatcher.pendingCount(),
+      failed_incidents: typeof dispatcher.failedCount === 'function' ? dispatcher.failedCount() : 0,
     });
   });
 
@@ -122,6 +124,10 @@ async function startBackend(overrideConfig = null) {
 
   const sessionManager = new WhatsAppSessionManager(config);
   const dispatcher = new EmergencyDispatcher({ config, sessionManager });
+  sessionManager.on('ready', () => {
+    dispatcher.flushPending(true).catch(() => {});
+  });
+  dispatcher.startQueueWorker(config.retryPollMs || 5000);
   const app = createServer({ config, sessionManager, dispatcher });
 
   const server = await new Promise((resolve, reject) => {
@@ -142,6 +148,7 @@ if (require.main === module) {
     shuttingDown = true;
     console.log(`\n[whatsapp] ${signal} received, shutting down cleanly...`);
     if (runtime) {
+      runtime.dispatcher.stopQueueWorker();
       runtime.server.close();
       await runtime.sessionManager.stop();
     }

@@ -181,3 +181,95 @@ test('WhatsAppWebTransport validates recipient via getNumberId and reports failu
   assert.equal(res.message_id, 'true_919591152862@c.us_ABC');
   assert.equal(fakeClient.lastCall.chatId, '919591152862@c.us');
 });
+
+test('EmergencyDispatcher durable queue persists snapshots across restarts and flushes on READY', async () => {
+  const { config, base } = makeTempConfig({ target: '9591152862', maxRetryAttempts: 3 });
+  const session = { state: 'AUTHENTICATED', ready: false, authenticated: true };
+  let sends = 0;
+  const transport1 = {
+    async sendAlert() {
+      throw new Error('should not send while not READY');
+    },
+  };
+  const d1 = new EmergencyDispatcher({
+    config,
+    sessionManager: session,
+    transport: transport1,
+    logger: { info() {}, warn() {}, error() {} },
+  });
+
+  await assert.rejects(
+    () =>
+      d1.dispatch(
+        {
+          incident_id: 'NG-00991',
+          camera_id: 'CAM-01',
+          camera_location: 'Test Junction',
+          confidence: 0.91,
+          timestamp: '2026-12-10 18:00:00',
+        },
+        { imageBuffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }
+      ),
+    (err) => err.code === 'WHATSAPP_DISCONNECTED'
+  );
+
+  assert.equal(d1.pendingCount(), 1);
+  const pendingRaw = JSON.parse(fs.readFileSync(path.join(config.sessionDir, 'pending_incidents.json'), 'utf8'));
+  assert.equal(pendingRaw[0].incident_id, 'NG-00991');
+  assert.equal(pendingRaw[0].recipient, '919591152862');
+  assert.equal(pendingRaw[0].dispatch_status, 'QUEUED');
+  assert.equal(pendingRaw[0].attempt_count, 1);
+  assert.ok(fs.existsSync(pendingRaw[0].snapshot_path));
+
+  // Simulate process restart with READY session
+  const session2 = { state: 'READY', ready: true, authenticated: true };
+  const transport2 = {
+    async sendAlert(args) {
+      sends += 1;
+      assert.ok(fs.existsSync(args.imagePath));
+      return {
+        provider: 'mock',
+        recipient_chat_id: args.chatId,
+        message_id: 'true_919591152862@c.us_REPLAY',
+        ack: 1,
+        delivery_confirmed: true,
+        dispatch_status: 'DELIVERED',
+      };
+    },
+  };
+  const d2 = new EmergencyDispatcher({
+    config,
+    sessionManager: session2,
+    transport: transport2,
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  const flushRes = await d2.flushPending(true);
+  assert.equal(flushRes.flushed, 1);
+  assert.equal(flushRes.remaining, 0);
+  assert.equal(sends, 1);
+
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('WhatsAppWebTransport rejects missing explicit snapshot path with MISSING_EVIDENCE_IMAGE', async () => {
+  const { WhatsAppWebTransport } = require('../dispatcher');
+  const fakeClient = {
+    getNumberId: async () => ({ _serialized: '919591152862@c.us' }),
+    sendMessage: async () => ({ id: { _serialized: 'should-not-send' } }),
+    on() {},
+  };
+  const transport = new WhatsAppWebTransport(
+    { ready: true, state: 'READY', client: fakeClient },
+    { ackTimeoutMs: 10, logger: { info() {} } }
+  );
+  await assert.rejects(
+    () =>
+      transport.sendAlert({
+        digits: '919591152862',
+        chatId: '919591152862@c.us',
+        caption: 'test',
+        imagePath: '/tmp/definitely-missing-snapshot-99999.jpg',
+      }),
+    (err) => err.code === 'MISSING_EVIDENCE_IMAGE'
+  );
+});

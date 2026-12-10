@@ -105,3 +105,45 @@ test('WhatsAppSessionManager tracks QR, authentication, ready, and disconnect st
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+test('WhatsAppSessionManager sets AUTH_FAILURE and recovers from stalled AUTHENTICATED via watchdog', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ng-wa-watchdog-'));
+  let initCount = 0;
+  class FakeClient extends EventEmitter {
+    async initialize() {
+      initCount += 1;
+      if (initCount === 1) {
+        this.emit('authenticated');
+      } else {
+        this.emit('authenticated');
+        this.emit('ready');
+      }
+    }
+    async destroy() {}
+  }
+  class FakeLocalAuth {}
+
+  const logs = [];
+  const mgr = new WhatsAppSessionManager(
+    { sessionDir: tmpDir, testMode: false, reconnectDelayMs: 50, readyTimeoutMs: 40 },
+    {
+      output: { log: (m) => logs.push(m), warn: (m) => logs.push(m), error: (m) => logs.push(m) },
+      qrGenerator: { generate() {} },
+      wwebjs: { Client: FakeClient, LocalAuth: FakeLocalAuth },
+    }
+  );
+
+  await mgr.start();
+  assert.equal(mgr.state, 'AUTHENTICATED');
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(mgr.state, 'READY');
+  assert.equal(mgr.ready, true);
+  assert.ok(logs.some((l) => String(l).includes('[WHATSAPP ERROR]')));
+
+  mgr.client.emit('auth_failure', 'session_revoked');
+  assert.equal(mgr.state, 'AUTH_FAILURE');
+  assert.equal(mgr.ready, false);
+
+  await mgr.stop();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+

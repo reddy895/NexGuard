@@ -54,6 +54,7 @@ class WhatsAppWebTransport {
 
     this._bindAckListener();
     const { MessageMedia } = this.wwebjs || require('whatsapp-web.js');
+    const log = this.config.logger || console;
 
     let resolvedChatId = chatId;
     if (digits && typeof this.session.client.getNumberId === 'function') {
@@ -67,19 +68,36 @@ class WhatsAppWebTransport {
       }
       resolvedChatId = numberId._serialized || chatId;
     }
+    log.info('[WHATSAPP] Recipient validation successful');
 
     let media = null;
     if (imageBuffer && imageBuffer.length > 0) {
       media = new MessageMedia(imageMime || 'image/jpeg', imageBuffer.toString('base64'), imageName || 'incident.jpg');
-    } else if (imagePath && fs.existsSync(imagePath)) {
+      log.info('[WHATSAPP] Snapshot attached');
+    } else if (imagePath) {
+      if (!fs.existsSync(imagePath)) {
+        throw new DispatchError(
+          `Evidence snapshot not found: ${imagePath}`,
+          'MISSING_EVIDENCE_IMAGE',
+          400
+        );
+      }
       media = MessageMedia.fromFilePath(imagePath);
+      log.info('[WHATSAPP] Snapshot attached');
+    } else if (this.config.requireEvidenceImage) {
+      throw new DispatchError('Evidence snapshot is required for emergency alerts', 'MISSING_EVIDENCE_IMAGE', 400);
     }
 
+    log.info('[WHATSAPP] Sending message');
     const sent = media
       ? await this.session.client.sendMessage(resolvedChatId, media, { caption })
       : await this.session.client.sendMessage(resolvedChatId, caption);
 
     const msgId = sent && sent.id ? sent.id._serialized : null;
+    log.info('[WHATSAPP] Message submission successful');
+    if (msgId) {
+      log.info(`[WHATSAPP] Message ID: ${msgId}`);
+    }
     let ackStatus = null;
     if (msgId && this.config.ackTimeoutMs > 0) {
       ackStatus = await new Promise((resolve) => {
@@ -91,12 +109,19 @@ class WhatsAppWebTransport {
       });
     }
 
+    const dispatchStatus = ackStatus !== null && ackStatus >= 1
+      ? 'DELIVERED'
+      : msgId
+        ? 'ACCEPTED'
+        : 'SUBMITTED';
+
     return {
       provider: 'whatsapp-web.js',
       recipient_chat_id: resolvedChatId,
       message_id: msgId,
       ack: ackStatus,
       delivery_confirmed: ackStatus !== null && ackStatus >= 1,
+      dispatch_status: dispatchStatus,
     };
   }
 }
@@ -123,16 +148,21 @@ class EmergencyDispatcher {
   constructor({ config, sessionManager, transport = null, logger = console }) {
     this.config = config;
     this.session = sessionManager;
-    this.transport = transport || new WhatsAppWebTransport(sessionManager, config);
     this.logger = logger;
+    if (!config.logger) config.logger = logger;
+    this.transport = transport || new WhatsAppWebTransport(sessionManager, config);
 
     fs.mkdirSync(config.sessionDir, { recursive: true });
+    this.pendingSnapshotsDir = path.join(config.sessionDir, 'pending_snapshots');
+    fs.mkdirSync(this.pendingSnapshotsDir, { recursive: true });
     fs.mkdirSync(config.logsDir, { recursive: true });
     this.ledgerPath = path.join(config.sessionDir, 'dispatch_ledger.json');
     this.pendingPath = path.join(config.sessionDir, 'pending_incidents.json');
     this.logPath = path.join(config.logsDir, 'whatsapp_dispatch.jsonl');
     this._ledger = this._readJson(this.ledgerPath, {});
     this._pending = this._readJson(this.pendingPath, []);
+    this._retryTimer = null;
+    this._flushing = false;
   }
 
   _readJson(filePath, fallback) {
@@ -157,24 +187,112 @@ class EmergencyDispatcher {
     fs.appendFileSync(this.logPath, `${line}\n`, 'utf8');
   }
 
-  _retainPending(incident, reason) {
+  _persistPendingSnapshot(incidentId, attachment = {}) {
+    if (attachment.imagePath && fs.existsSync(attachment.imagePath)) {
+      return attachment.imagePath;
+    }
+    if (attachment.imageBuffer && attachment.imageBuffer.length > 0) {
+      const targetPath = path.join(this.pendingSnapshotsDir, `${incidentId}.jpg`);
+      if (!fs.existsSync(targetPath)) {
+        fs.writeFileSync(targetPath, attachment.imageBuffer);
+      }
+      return targetPath;
+    }
+    return attachment.imagePath || null;
+  }
+
+  _retainPending(incident, attachment, messageText, recipientTarget, reason, status = 'QUEUED') {
+    const now = new Date().toISOString();
     const existing = this._pending.find((p) => p.incident_id === incident.incident_id);
+    const snapshotPath = this._persistPendingSnapshot(incident.incident_id, attachment) || (existing && existing.snapshot_path) || null;
+    const maxAttempts = Number(this.config.maxRetryAttempts || 8);
+
     if (!existing) {
+      const attempts = 1;
+      const backoffMs = Math.min(60000, 2000 * (2 ** Math.max(0, attempts - 1)));
       this._pending.push({
         incident_id: incident.incident_id,
-        camera_id: incident.camera_id,
-        camera_location: incident.camera_location,
-        confidence: incident.confidence,
-        timestamp: incident.timestamp,
-        reason,
-        retained_at: new Date().toISOString(),
+        recipient: recipientTarget,
+        message_payload: { ...incident, formatted_message: messageText },
+        snapshot_path: snapshotPath,
+        dispatch_status: status,
+        attempt_count: attempts,
+        created_at: now,
+        last_attempt_at: now,
+        next_retry_at: new Date(Date.now() + backoffMs).toISOString(),
+        message_id: null,
+        last_error: reason,
       });
-      this._writeJson(this.pendingPath, this._pending);
+    } else {
+      existing.attempt_count = Number(existing.attempt_count || 0) + 1;
+      existing.last_attempt_at = now;
+      existing.last_error = reason;
+      if (snapshotPath && !existing.snapshot_path) {
+        existing.snapshot_path = snapshotPath;
+      }
+      if (existing.attempt_count >= maxAttempts) {
+        existing.dispatch_status = 'FAILED';
+      } else {
+        existing.dispatch_status = status;
+        const backoffMs = Math.min(60000, 2000 * (2 ** Math.max(0, existing.attempt_count - 1)));
+        existing.next_retry_at = new Date(Date.now() + backoffMs).toISOString();
+      }
     }
+    this._writeJson(this.pendingPath, this._pending);
+    this.logger.info('[WHATSAPP] Incident retained in retry queue');
   }
 
   pendingCount() {
-    return this._pending.length;
+    return this._pending.filter((p) => p.dispatch_status !== 'FAILED').length;
+  }
+
+  failedCount() {
+    return this._pending.filter((p) => p.dispatch_status === 'FAILED').length;
+  }
+
+  startQueueWorker(intervalMs = 5000) {
+    if (this._retryTimer) return;
+    this._retryTimer = setInterval(() => {
+      this.flushPending(false).catch(() => {});
+    }, Math.max(1000, intervalMs));
+    if (typeof this._retryTimer.unref === 'function') {
+      this._retryTimer.unref();
+    }
+  }
+
+  stopQueueWorker() {
+    if (this._retryTimer) {
+      clearInterval(this._retryTimer);
+      this._retryTimer = null;
+    }
+  }
+
+  async flushPending(force = false) {
+    if (this._flushing) return { flushed: 0, remaining: this.pendingCount() };
+    if (!this.config.testMode && (!this.session.ready || this.session.state !== 'READY')) {
+      return { flushed: 0, remaining: this.pendingCount() };
+    }
+    this._flushing = true;
+    let flushed = 0;
+    try {
+      const nowMs = Date.now();
+      const snapshotList = [...this._pending];
+      for (const item of snapshotList) {
+        if (item.dispatch_status === 'FAILED') continue;
+        if (!force && item.next_retry_at && Date.parse(item.next_retry_at) > nowMs) continue;
+        try {
+          const payload = item.message_payload || { incident_id: item.incident_id };
+          const attach = item.snapshot_path ? { imagePath: item.snapshot_path } : {};
+          await this.dispatch(payload, attach);
+          flushed += 1;
+        } catch (_) {
+          // error is logged & persisted on the pending entry
+        }
+      }
+      return { flushed, remaining: this.pendingCount() };
+    } finally {
+      this._flushing = false;
+    }
   }
 
   async dispatch(incident, attachment = {}) {
@@ -183,7 +301,7 @@ class EmergencyDispatcher {
       throw new DispatchError('Missing incident_id', 'INVALID_PAYLOAD', 400);
     }
 
-    if (this._ledger[id]) {
+    if (this._ledger[id] && this._ledger[id].dispatch_status !== 'FAILED') {
       return {
         ...this._ledger[id],
         status: 'duplicate',
@@ -192,6 +310,7 @@ class EmergencyDispatcher {
       };
     }
 
+    this.logger.info(`[WHATSAPP] Incident received: ${id}`);
     const messageText = formatIncidentMessage(incident);
     const targetOverride = normalizeRecipient(incident.target || this.config.target);
     const recipient = validateRecipient(targetOverride);
@@ -202,6 +321,7 @@ class EmergencyDispatcher {
         : 'WHATSAPP_PRODUCTION_DISPATCH=false (safe simulation)';
       const record = {
         status: 'simulated',
+        dispatch_status: 'SIMULATED',
         incident_id: id,
         reason,
         recipient_valid: recipient.valid,
@@ -211,20 +331,22 @@ class EmergencyDispatcher {
       this._ledger[id] = record;
       this._writeJson(this.ledgerPath, this._ledger);
       this._appendLog({ ...record, message_preview: messageText.slice(0, 120) });
-      this.logger.info(`[whatsapp] Simulated dispatch for ${id} (${reason})`);
+      this.logger.info(`[WHATSAPP] Simulated dispatch for ${id} (${reason})`);
       return record;
     }
 
     if (!recipient.valid) {
-      this._retainPending(incident, recipient.reason);
-      this._appendLog({ status: 'failed', incident_id: id, code: 'INVALID_RECIPIENT', error: recipient.reason });
+      this._retainPending(incident, attachment, messageText, targetOverride, recipient.reason, 'FAILED');
+      this._appendLog({ status: 'failed', dispatch_status: 'FAILED', incident_id: id, code: 'INVALID_RECIPIENT', error: recipient.reason });
+      this.logger.error(`[WHATSAPP ERROR] ${recipient.reason}`);
       throw new DispatchError(recipient.reason, 'INVALID_RECIPIENT', 400);
     }
 
-    if (!this.session.ready) {
+    if (!this.session.ready || this.session.state !== 'READY') {
       const reason = `WhatsApp is disconnected (state=${this.session.state})`;
-      this._retainPending(incident, reason);
-      this._appendLog({ status: 'failed', incident_id: id, code: 'WHATSAPP_DISCONNECTED', error: reason });
+      this._retainPending(incident, attachment, messageText, targetOverride, reason, 'QUEUED');
+      this._appendLog({ status: 'failed', dispatch_status: 'QUEUED', incident_id: id, code: 'WHATSAPP_DISCONNECTED', error: reason });
+      this.logger.error(`[WHATSAPP ERROR] ${reason}`);
       throw new DispatchError(reason, 'WHATSAPP_DISCONNECTED', 503);
     }
 
@@ -241,6 +363,7 @@ class EmergencyDispatcher {
 
       const record = {
         status: 'sent',
+        dispatch_status: result.dispatch_status || 'ACCEPTED',
         incident_id: id,
         recipient: targetOverride,
         recipient_chat_id: result.recipient_chat_id || recipient.chatId,
@@ -256,16 +379,19 @@ class EmergencyDispatcher {
       this._pending = this._pending.filter((p) => p.incident_id !== id);
       this._writeJson(this.pendingPath, this._pending);
       this._appendLog(record);
-      this.logger.info(`[whatsapp] Emergency alert SENT for ${id} (msg_id=${result.message_id})`);
+      this.logger.info(`[WHATSAPP] Emergency alert ${record.dispatch_status} for ${id} (msg_id=${result.message_id})`);
       return record;
     } catch (err) {
-      this._retainPending(incident, err.message);
+      const permanent = err.code === 'UNREGISTERED_RECIPIENT' || err.code === 'MISSING_EVIDENCE_IMAGE';
+      this._retainPending(incident, attachment, messageText, targetOverride, err.message, permanent ? 'FAILED' : 'QUEUED');
       this._appendLog({
         status: 'failed',
+        dispatch_status: permanent ? 'FAILED' : 'QUEUED',
         incident_id: id,
         code: err.code || 'DISPATCH_ERROR',
         error: err.message,
       });
+      this.logger.error(`[WHATSAPP ERROR] ${err.message}`);
       if (err instanceof DispatchError) throw err;
       throw new DispatchError(err.message, 'DISPATCH_ERROR', 502);
     }

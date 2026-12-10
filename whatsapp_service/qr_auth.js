@@ -9,6 +9,7 @@ const WA_STATE = Object.freeze({
   AUTHENTICATED: 'AUTHENTICATED',
   READY: 'READY',
   DISCONNECTED: 'DISCONNECTED',
+  AUTH_FAILURE: 'AUTH_FAILURE',
   ERROR: 'ERROR',
   TEST_MODE: 'TEST_MODE',
 });
@@ -30,6 +31,40 @@ class WhatsAppSessionManager extends EventEmitter {
     this.lastReadyAt = null;
     this._stopping = false;
     this._reconnectTimer = null;
+    this._readyWatchdog = null;
+  }
+
+  _clearReadyWatchdog() {
+    if (this._readyWatchdog) {
+      clearTimeout(this._readyWatchdog);
+      this._readyWatchdog = null;
+    }
+  }
+
+  _armReadyWatchdog() {
+    this._clearReadyWatchdog();
+    const timeoutMs = Number(
+      this.config.readyTimeoutMs !== undefined
+        ? this.config.readyTimeoutMs
+        : process.env.WHATSAPP_READY_TIMEOUT_MS || 35000
+    );
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || this.config.testMode) {
+      return;
+    }
+    this._readyWatchdog = setTimeout(() => {
+      this._readyWatchdog = null;
+      if (this._stopping || this.ready || this.state !== WA_STATE.AUTHENTICATED) {
+        return;
+      }
+      const msg = `Client stuck in AUTHENTICATED state after ${timeoutMs}ms without READY; restarting client with saved session`;
+      this.lastError = msg;
+      this.state = WA_STATE.DISCONNECTED;
+      this.output.error(`[WHATSAPP ERROR] ${msg}`);
+      this.emit('disconnected', msg);
+      this._scheduleReconnect(
+        this.config.reconnectDelayMs ? Math.min(1000, this.config.reconnectDelayMs) : 1000
+      );
+    }, timeoutMs);
   }
 
   _printBanner() {
@@ -62,13 +97,15 @@ class WhatsAppSessionManager extends EventEmitter {
     fs.mkdirSync(this.config.sessionDir, { recursive: true });
     this._createClient();
     this.state = WA_STATE.INITIALIZING;
+    this.output.log('[WHATSAPP] Client initializing');
     this.output.log('Waiting for QR authentication...\n');
 
     this.client.initialize().catch((err) => {
+      this._clearReadyWatchdog();
       this.state = WA_STATE.ERROR;
       this.ready = false;
       this.lastError = err.message;
-      this.output.error(`[whatsapp] Initialization error: ${err.message}`);
+      this.output.error(`[WHATSAPP ERROR] Initialization error: ${err.message}`);
       this.emit('error', err);
     });
   }
@@ -98,10 +135,12 @@ class WhatsAppSessionManager extends EventEmitter {
     });
 
     this.client.on('qr', (qr) => {
+      this._clearReadyWatchdog();
       this.lastQr = qr;
       this.state = WA_STATE.QR_REQUIRED;
       this.ready = false;
       this.authenticated = false;
+      this.output.log('[WHATSAPP] QR authentication required');
       qrcode.generate(qr, { small: true });
       this.output.log('\nScan using WhatsApp Linked Devices.\n');
       this.emit('qr', qr);
@@ -110,37 +149,42 @@ class WhatsAppSessionManager extends EventEmitter {
     this.client.on('authenticated', () => {
       this.lastQr = null;
       this.authenticated = true;
-      this.ready = false; // Not ready until 'ready' event fires
+      this.ready = false; // Only READY allows dispatch
       this.state = WA_STATE.AUTHENTICATED;
+      this.output.log('[WHATSAPP] Authentication successful');
       this.output.log('Authentication successful!\n');
       this.output.log('Session saved. Syncing WhatsApp Web...');
+      this._armReadyWatchdog();
       this.emit('authenticated');
     });
 
     this.client.on('loading_screen', (percent, message) => {
-      this.output.log(`[whatsapp] Syncing session: ${percent}% (${message || 'loading'})`);
+      this.output.log(`[WHATSAPP] Syncing session: ${percent}% (${message || 'loading'})`);
     });
 
     this.client.on('change_state', (waState) => {
-      this.output.log(`[whatsapp] Client state changed: ${waState}`);
+      this.output.log(`[WHATSAPP] Client state changed: ${waState}`);
     });
 
     this.client.on('ready', () => {
+      this._clearReadyWatchdog();
       this.ready = true;
       this.authenticated = true;
       this.state = WA_STATE.READY;
       this.lastError = null;
       this.lastReadyAt = new Date().toISOString();
+      this.output.log('[WHATSAPP] Client READY');
       this.output.log('Emergency dispatcher initialized.');
       this.output.log('Listening for incident events...');
       this.emit('ready');
     });
 
     this.client.on('disconnected', (reason) => {
+      this._clearReadyWatchdog();
       this.ready = false;
       this.state = WA_STATE.DISCONNECTED;
       this.lastError = String(reason || 'disconnected');
-      this.output.warn(`[whatsapp] Disconnected: ${this.lastError}`);
+      this.output.warn(`[WHATSAPP ERROR] Disconnected: ${this.lastError}`);
       this.emit('disconnected', this.lastError);
       if (!this._stopping) {
         this._scheduleReconnect();
@@ -148,22 +192,25 @@ class WhatsAppSessionManager extends EventEmitter {
     });
 
     this.client.on('auth_failure', (msg) => {
+      this._clearReadyWatchdog();
       this.ready = false;
       this.authenticated = false;
-      this.state = WA_STATE.ERROR;
+      this.state = WA_STATE.AUTH_FAILURE;
       this.lastError = `Authentication failed: ${msg}`;
-      this.output.error(`[whatsapp] ${this.lastError}`);
+      this.output.error(`[WHATSAPP ERROR] ${this.lastError}`);
       this.emit('auth_failure', this.lastError);
     });
   }
 
-  _scheduleReconnect() {
+  _scheduleReconnect(overrideDelayMs = null) {
     if (this._reconnectTimer || this._stopping) return;
-    const delay = Math.max(1000, this.config.reconnectDelayMs || 4000);
+    const delay = overrideDelayMs !== null
+      ? Math.max(20, overrideDelayMs)
+      : Math.max(100, this.config.reconnectDelayMs || 4000);
     this._reconnectTimer = setTimeout(async () => {
       this._reconnectTimer = null;
       if (this._stopping) return;
-      this.output.log('[whatsapp] Attempting session reconnection...');
+      this.output.log('[WHATSAPP] Attempting session reconnection...');
       try {
         if (this.client) {
           await this.client.destroy().catch(() => {});
@@ -174,13 +221,14 @@ class WhatsAppSessionManager extends EventEmitter {
       } catch (err) {
         this.state = WA_STATE.ERROR;
         this.lastError = err.message;
-        this.output.error(`[whatsapp] Reconnect failed: ${err.message}`);
+        this.output.error(`[WHATSAPP ERROR] Reconnect failed: ${err.message}`);
       }
     }, delay);
   }
 
   async stop() {
     this._stopping = true;
+    this._clearReadyWatchdog();
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
