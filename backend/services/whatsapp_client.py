@@ -1,0 +1,115 @@
+"""HTTP IPC client for communicating with Terminal 1 Node.js WhatsApp service."""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from backend.schemas.incident import IncidentRecord
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DispatchOutcome:
+    status: str  # sent | simulated | duplicate | failed
+    detail: str = ""
+    message_id: str | None = None
+    ack: int | None = None
+
+
+class WhatsAppIpcClient:
+    """Communicates over localhost HTTP with the authenticated Node.js WhatsApp service."""
+
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:8001",
+        api_key: str = "change-me-local-ipc-key",
+        timeout_seconds: float = 10.0,
+        retries: int = 3,
+        session: requests.Session | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.timeout_seconds = timeout_seconds
+        self.retries = max(0, retries)
+        self._session = session or requests.Session()
+
+    def check_health(self) -> dict[str, Any]:
+        """Query Terminal 1 /health endpoint without throwing on connection errors."""
+        try:
+            resp = self._session.get(f"{self.base_url}/health", timeout=min(self.timeout_seconds, 2.0))
+            if resp.status_code == 200:
+                return resp.json()
+            return {"status": "error", "ready": False, "whatsapp_state": f"http_{resp.status_code}"}
+        except Exception as exc:
+            return {"status": "unreachable", "ready": False, "whatsapp_state": "disconnected", "error": str(exc)}
+
+    def dispatch_incident(self, record: IncidentRecord) -> DispatchOutcome:
+        """Send an incident + snapshot image to Node.js WhatsApp dispatcher with retries."""
+        url = f"{self.base_url}/dispatch"
+        headers = {"X-API-Key": self.api_key}
+        form_data = {
+            "incident_id": record.incident_id,
+            "camera_id": record.camera_id,
+            "camera_location": record.camera_location,
+            "confidence": str(record.confidence),
+            "timestamp": record.timestamp,
+        }
+
+        snap_path = Path(record.snapshot_path)
+        last_error = "Unknown dispatch failure"
+
+        for attempt in range(self.retries + 1):
+            try:
+                if snap_path.exists() and snap_path.is_file():
+                    with snap_path.open("rb") as img_fh:
+                        resp = self._session.post(
+                            url,
+                            headers=headers,
+                            data=form_data,
+                            files={"image": (snap_path.name, img_fh, "image/jpeg")},
+                            timeout=self.timeout_seconds,
+                        )
+                else:
+                    resp = self._session.post(
+                        url,
+                        headers=headers,
+                        json=form_data,
+                        timeout=self.timeout_seconds,
+                    )
+
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    status = str(payload.get("status", "sent"))
+                    if status not in {"sent", "simulated", "duplicate"}:
+                        status = "sent"
+                    return DispatchOutcome(
+                        status=status,
+                        detail=str(payload.get("reason", "Dispatched via WhatsApp IPC")),
+                        message_id=payload.get("message_id"),
+                        ack=payload.get("ack"),
+                    )
+
+                try:
+                    err_body = resp.json()
+                    last_error = f"HTTP {resp.status_code}: {err_body.get('error', resp.text)}"
+                except Exception:
+                    last_error = f"HTTP {resp.status_code}: {resp.text}"
+
+                # Do not retry permanent 4xx client/validation errors
+                if 400 <= resp.status_code < 500:
+                    break
+            except Exception as exc:
+                last_error = f"IPC connection error: {exc}"
+
+            if attempt < self.retries:
+                time.sleep(min(0.5 * (attempt + 1), 2.0))
+
+        logger.error("WhatsApp dispatch failed for %s: %s", record.incident_id, last_error)
+        return DispatchOutcome(status="failed", detail=last_error)
