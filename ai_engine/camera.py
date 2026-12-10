@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import urlparse
+
+import cv2
+import numpy as np
+
+from ai_engine.logging_utils import redact_secrets
+
+logger = logging.getLogger(__name__)
 
 
 class CameraError(RuntimeError):
@@ -82,3 +92,141 @@ def parse_source(source: str | int) -> SourceSpec:
 
     resolved = validate_video_file(raw)
     return SourceSpec(raw=raw, kind=SourceKind.VIDEO_FILE, endpoint=str(resolved), display_name=resolved.name)
+
+
+class VideoSource:
+    """OpenCV capture wrapper for USB webcams, RTSP streams, and local video files."""
+
+    def __init__(
+        self,
+        source: str | int,
+        width: int = 1280,
+        height: int = 720,
+        reconnect_seconds: float = 3.0,
+        max_reconnect_attempts: int = 5,
+        loop_file: bool = False,
+        capture_factory: Callable[[int | str], Any] | None = None,
+    ) -> None:
+        self.spec = parse_source(source)
+        self.width = width
+        self.height = height
+        self.reconnect_seconds = reconnect_seconds
+        self.max_reconnect_attempts = max_reconnect_attempts
+        self.loop_file = loop_file
+        self._capture_factory = capture_factory or self._default_capture_factory
+
+        self._cap: Any = None
+        self.source_fps: float = 0.0
+        self.total_frames: int = 0
+        self.frames_read: int = 0
+        self.reconnect_count: int = 0
+
+    @staticmethod
+    def _default_capture_factory(endpoint: int | str) -> cv2.VideoCapture:
+        if isinstance(endpoint, str) and endpoint.lower().startswith(("rtsp://", "rtsps://")):
+            return cv2.VideoCapture(endpoint, cv2.CAP_FFMPEG)
+        return cv2.VideoCapture(endpoint)
+
+    def open(self) -> None:
+        """Open the capture device or video file and read source metadata."""
+        if self._cap is not None:
+            self.release()
+
+        cap = self._capture_factory(self.spec.endpoint)
+        if cap is None or not cap.isOpened():
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+            safe_ep = redact_secrets(str(self.spec.endpoint))
+            raise CameraError(f"Failed to open {self.spec.kind.value} source: {safe_ep}")
+
+        if self.spec.is_live and self.width > 0 and self.height > 0:
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self.width))
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self.height))
+
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        self.source_fps = fps if 0.5 <= fps <= 240.0 else 0.0
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        self.total_frames = total if (not self.spec.is_live and total > 0) else 0
+        self._cap = cap
+        logger.info(
+            "Opened %s source %s (source_fps=%.2f, total_frames=%d)",
+            self.spec.kind.value,
+            redact_secrets(self.spec.display_name),
+            self.source_fps,
+            self.total_frames,
+        )
+
+    def _resize_if_needed(self, frame: np.ndarray) -> np.ndarray:
+        if self.width <= 0 or self.height <= 0:
+            return frame
+        h, w = frame.shape[:2]
+        if w == self.width and h == self.height:
+            return frame
+        scale = min(self.width / max(w, 1), self.height / max(h, 1))
+        if scale >= 1.0:
+            return frame
+        new_w = max(2, int(round(w * scale)))
+        new_h = max(2, int(round(h * scale)))
+        return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+    def reconnect(self) -> bool:
+        """Attempt bounded reconnection for live RTSP/webcam streams."""
+        if not self.spec.is_live:
+            return False
+        for attempt in range(1, self.max_reconnect_attempts + 1):
+            self.reconnect_count += 1
+            logger.warning(
+                "Reconnecting to %s (attempt %d/%d)...",
+                redact_secrets(self.spec.display_name),
+                attempt,
+                self.max_reconnect_attempts,
+            )
+            try:
+                self.open()
+                return True
+            except CameraError:
+                time.sleep(min(self.reconnect_seconds, 5.0))
+        return False
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        """Read next frame, handling EOF looping or live stream reconnection."""
+        if self._cap is None:
+            self.open()
+
+        ok, frame = self._cap.read()
+        if ok and frame is not None and frame.size > 0:
+            self.frames_read += 1
+            return True, self._resize_if_needed(frame)
+
+        if self.spec.kind == SourceKind.VIDEO_FILE:
+            if self.loop_file and self.frames_read > 0:
+                self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                ok2, frame2 = self._cap.read()
+                if ok2 and frame2 is not None and frame2.size > 0:
+                    self.frames_read += 1
+                    return True, self._resize_if_needed(frame2)
+            return False, None
+
+        if self.reconnect():
+            ok2, frame2 = self._cap.read()
+            if ok2 and frame2 is not None and frame2.size > 0:
+                self.frames_read += 1
+                return True, self._resize_if_needed(frame2)
+        return False, None
+
+    def release(self) -> None:
+        if self._cap is not None:
+            try:
+                self._cap.release()
+            finally:
+                self._cap = None
+
+    def __enter__(self) -> "VideoSource":
+        self.open()
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.release()
