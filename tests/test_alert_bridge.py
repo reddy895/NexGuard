@@ -98,3 +98,42 @@ def test_alert_bridge_disconnect_retention_and_node_ipc_retry(tmp_path: Path) ->
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+
+
+def test_alert_bridge_maps_all_canonical_health_states(tmp_path: Path) -> None:
+    from backend.services.whatsapp_client import WhatsAppIpcClient
+
+    state_holder = {"state": "INITIALIZING", "ready": False, "last_error": None}
+
+    class _FakeClient(WhatsAppIpcClient):
+        def check_health(self):
+            return dict(
+                whatsapp_state=state_holder["state"],
+                ready=state_holder["ready"],
+                last_error=state_holder["last_error"],
+            )
+
+    settings = Settings(
+        storage_dir=tmp_path / "storage",
+        incidents_dir=tmp_path / "storage/incidents",
+        snapshots_dir=tmp_path / "snapshots",
+        logs_dir=tmp_path / "logs",
+        test_mode=False,
+    )
+    bridge = AlertBridge(settings=settings, client=_FakeClient())
+
+    assert bridge.refresh_health_once() == "INITIALIZING"
+    state_holder["state"] = "QR_REQUIRED"
+    assert bridge.refresh_health_once() == "QR_REQUIRED"
+    # AUTHENTICATED with ready=False must NOT report CONNECTED
+    state_holder["state"] = "AUTHENTICATED"
+    assert bridge.refresh_health_once() == "AUTHENTICATED"
+    state_holder["state"] = "ERROR"
+    state_holder["last_error"] = "Chrome crashed"
+    assert bridge.refresh_health_once() == "ERROR"
+    assert bridge.last_connection_error == "Chrome crashed"
+    state_holder["state"] = "READY"
+    state_holder["ready"] = True
+    state_holder["last_error"] = None
+    assert bridge.refresh_health_once() == "CONNECTED"
+    assert bridge.last_health_ok_at is not None

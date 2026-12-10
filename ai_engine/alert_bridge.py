@@ -6,6 +6,7 @@ import logging
 import queue
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from ai_engine.config import Settings
@@ -17,13 +18,14 @@ logger = logging.getLogger(__name__)
 
 
 class AlertBridge:
-    """Persists verified incidents and dispatches alerts asynchronously without stalling video."""
+    """Persists verified incidents and dispatches alerts asynchronously with bounded retries."""
 
     def __init__(
         self,
         settings: Settings,
         store: IncidentStore | None = None,
         client: WhatsAppIpcClient | None = None,
+        max_retry_attempts: int = 8,
     ) -> None:
         self.settings = settings
         self.store = store or IncidentStore(
@@ -37,11 +39,15 @@ class AlertBridge:
             timeout_seconds=settings.dispatch_timeout_seconds,
             retries=settings.dispatch_retries,
         )
+        self.max_retry_attempts = max(1, max_retry_attempts)
         self._dispatch_queue: queue.Queue[str] = queue.Queue(maxsize=128)
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
         self._last_health_at = 0.0
-        self._cached_status = "TEST MODE" if settings.test_mode else "CONNECTING..."
+        self._cached_status = "TEST MODE" if settings.test_mode else "INITIALIZING"
+        self.last_health_ok_at: str | None = None
+        self.last_connection_error: str | None = None
+        self._retry_backoff: dict[str, tuple[int, float]] = {}  # incident_id -> (attempts, next_mono)
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -67,18 +73,45 @@ class AlertBridge:
         if self.settings.test_mode:
             return "TEST MODE"
         health = self.client.check_health()
-        state = str(health.get("whatsapp_state", "disconnected")).lower()
+        raw_state = str(health.get("whatsapp_state", "DISCONNECTED")).upper()
         ready = bool(health.get("ready", False))
-        if ready:
+        err = health.get("error") or health.get("last_error")
+
+        if ready and raw_state in {"READY", "TEST_MODE"}:
             label = "CONNECTED"
-        elif state == "waiting_qr":
-            label = "WAITING QR"
-        elif state in {"initializing", "authenticated"}:
-            label = state.upper()
+            self.last_health_ok_at = datetime.now(timezone.utc).isoformat()
+            self.last_connection_error = None
+        elif raw_state == "AUTHENTICATED":
+            # Authenticated session is saved, but client is not ready to send until READY event fires
+            label = "AUTHENTICATED"
+            self.last_health_ok_at = datetime.now(timezone.utc).isoformat()
+            self.last_connection_error = None
+        elif raw_state in {"QR_REQUIRED", "WAITING_QR"}:
+            label = "QR_REQUIRED"
+            self.last_health_ok_at = datetime.now(timezone.utc).isoformat()
+        elif raw_state == "INITIALIZING":
+            label = "INITIALIZING"
+            self.last_health_ok_at = datetime.now(timezone.utc).isoformat()
+        elif raw_state == "ERROR":
+            label = "ERROR"
+            self.last_connection_error = str(err or "WhatsApp client error")
         else:
             label = "DISCONNECTED"
+            self.last_connection_error = str(err or "WhatsApp service unreachable or disconnected")
+
         with self._lock:
+            prev = self._cached_status
             self._cached_status = label
+
+        if label != prev:
+            if label == "CONNECTED":
+                logger.info("WhatsApp status changed: %s -> %s (last_ok=%s)", prev, label, self.last_health_ok_at)
+                # Clear retry timers on reconnect so retained incidents dispatch promptly
+                self._retry_backoff.clear()
+            elif self.last_connection_error:
+                logger.warning("WhatsApp status changed: %s -> %s (%s)", prev, label, self.last_connection_error)
+            else:
+                logger.info("WhatsApp status changed: %s -> %s", prev, label)
         return label
 
     def get_dispatch_status(self, incident_id: str) -> str | None:
@@ -97,7 +130,7 @@ class AlertBridge:
                 logger.warning("Alert dispatch queue full; %s saved on disk for retry", record.incident_id)
         return record
 
-    def process_once(self, retry_pending: bool = True) -> int:
+    def process_once(self, retry_pending: bool = True, ignore_backoff: bool = True) -> int:
         """Process queued incident dispatches (and optional pending retries). Returns count handled."""
         handled = 0
         while not self._dispatch_queue.empty():
@@ -109,9 +142,14 @@ class AlertBridge:
             handled += 1
 
         if retry_pending:
+            now = time.monotonic()
             for rec in self.store.list_pending_or_failed():
                 if self._stop.is_set():
                     break
+                if not ignore_backoff:
+                    attempts, next_at = self._retry_backoff.get(rec.incident_id, (0, 0.0))
+                    if attempts >= self.max_retry_attempts or now < next_at:
+                        continue
                 self._dispatch_id(rec.incident_id)
                 handled += 1
         return handled
@@ -119,6 +157,7 @@ class AlertBridge:
     def _dispatch_id(self, incident_id: str) -> None:
         record = self.store.get(incident_id)
         if record is None or record.dispatch_status in {"sent", "simulated", "duplicate"}:
+            self._retry_backoff.pop(incident_id, None)
             return
         outcome = self.client.dispatch_incident(record)
         self.store.record_dispatch_attempt(
@@ -128,6 +167,14 @@ class AlertBridge:
             message_id=outcome.message_id,
             ack=outcome.ack,
         )
+        if outcome.status in {"sent", "simulated", "duplicate"}:
+            self._retry_backoff.pop(incident_id, None)
+        else:
+            prev_attempts, _ = self._retry_backoff.get(incident_id, (0, 0.0))
+            attempts = prev_attempts + 1
+            delay = min(30.0, float(self.settings.retry_interval_seconds) * (2 ** min(prev_attempts, 3)))
+            self._retry_backoff[incident_id] = (attempts, time.monotonic() + delay)
+
         logger.info(
             "Dispatch attempt for %s -> status=%s (%s)",
             incident_id,
@@ -136,10 +183,9 @@ class AlertBridge:
         )
 
     def _run_loop(self) -> None:
-        last_retry = 0.0
         while not self._stop.is_set():
             now = time.monotonic()
-            if (now - self._last_health_at) >= 3.0:
+            if (now - self._last_health_at) >= 2.0:
                 self.refresh_health_once()
                 self._last_health_at = now
 
@@ -149,10 +195,10 @@ class AlertBridge:
             except queue.Empty:
                 pass
 
-            if (now - last_retry) >= max(2.0, self.settings.retry_interval_seconds):
-                last_retry = now
-                for rec in self.store.list_pending_or_failed():
-                    if self._stop.is_set():
-                        break
+            now = time.monotonic()
+            for rec in self.store.list_pending_or_failed():
+                if self._stop.is_set():
+                    break
+                attempts, next_at = self._retry_backoff.get(rec.incident_id, (0, 0.0))
+                if attempts < self.max_retry_attempts and now >= next_at:
                     self._dispatch_id(rec.incident_id)
-

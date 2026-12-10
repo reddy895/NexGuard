@@ -92,11 +92,21 @@ class WhatsAppIpcClient:
                     status = str(payload.get("status", "sent"))
                     if status not in {"sent", "simulated", "duplicate"}:
                         status = "sent"
+                    ack = payload.get("ack")
+                    delivery_confirmed = bool(payload.get("delivery_confirmed", ack is not None and int(ack) >= 1))
+                    if status == "sent":
+                        detail = (
+                            f"Sent and acknowledged (msg_id={payload.get('message_id')}, ack={ack})"
+                            if delivery_confirmed
+                            else f"Submitted to WhatsApp Web (msg_id={payload.get('message_id')}, delivery_ack=pending)"
+                        )
+                    else:
+                        detail = str(payload.get("reason", f"Status={status}"))
                     return DispatchOutcome(
                         status=status,
-                        detail=str(payload.get("reason", "Dispatched via WhatsApp IPC")),
+                        detail=detail,
                         message_id=payload.get("message_id"),
-                        ack=payload.get("ack"),
+                        ack=ack,
                     )
 
                 try:
