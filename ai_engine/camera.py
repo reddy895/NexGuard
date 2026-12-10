@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -230,3 +232,61 @@ class VideoSource:
 
     def __exit__(self, *_: Any) -> None:
         self.release()
+
+
+class BoundedFrameBuffer:
+    """Thread-safe bounded frame queue that drops oldest frames on overflow."""
+
+    def __init__(self, maxsize: int = 4) -> None:
+        if maxsize < 1:
+            raise ValueError("maxsize must be >= 1")
+        self.maxsize = maxsize
+        self._queue: deque[tuple[float, np.ndarray]] = deque()
+        self._lock = threading.Lock()
+        self._not_empty = threading.Condition(self._lock)
+        self.dropped_frames = 0
+        self.pushed_frames = 0
+        self._closed = False
+
+    def push(self, frame: np.ndarray, timestamp: float | None = None) -> None:
+        ts = time.monotonic() if timestamp is None else timestamp
+        with self._lock:
+            if self._closed:
+                return
+            if len(self._queue) >= self.maxsize:
+                self._queue.popleft()
+                self.dropped_frames += 1
+            self._queue.append((ts, frame))
+            self.pushed_frames += 1
+            self._not_empty.notify()
+
+    def pop(self, timeout: float = 0.05) -> tuple[float, np.ndarray] | None:
+        with self._lock:
+            if not self._queue and not self._closed:
+                self._not_empty.wait(timeout=timeout)
+            if not self._queue:
+                return None
+            return self._queue.popleft()
+
+    def pop_latest(self, timeout: float = 0.05) -> tuple[float, np.ndarray] | None:
+        """Return newest frame and discard older queued frames to avoid latency buildup."""
+        with self._lock:
+            if not self._queue and not self._closed:
+                self._not_empty.wait(timeout=timeout)
+            if not self._queue:
+                return None
+            dropped = len(self._queue) - 1
+            if dropped > 0:
+                self.dropped_frames += dropped
+            item = self._queue[-1]
+            self._queue.clear()
+            return item
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._not_empty.notify_all()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._queue)
