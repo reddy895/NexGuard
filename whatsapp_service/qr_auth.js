@@ -113,8 +113,16 @@ class WhatsAppSessionManager extends EventEmitter {
       this.ready = false; // Not ready until 'ready' event fires
       this.state = WA_STATE.AUTHENTICATED;
       this.output.log('Authentication successful!\n');
-      this.output.log('Session saved.');
+      this.output.log('Session saved. Syncing WhatsApp Web...');
       this.emit('authenticated');
+    });
+
+    this.client.on('loading_screen', (percent, message) => {
+      this.output.log(`[whatsapp] Syncing session: ${percent}% (${message || 'loading'})`);
+    });
+
+    this.client.on('change_state', (waState) => {
+      this.output.log(`[whatsapp] Client state changed: ${waState}`);
     });
 
     this.client.on('ready', () => {

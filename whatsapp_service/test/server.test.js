@@ -139,3 +139,45 @@ test('IPC server dispatches multipart image alert and deduplicates repeat incide
     await ctx.close();
   }
 });
+
+test('WhatsAppWebTransport validates recipient via getNumberId and reports failures cleanly', async () => {
+  const { WhatsAppWebTransport } = require('../dispatcher');
+  const { EventEmitter } = require('node:events');
+
+  const fakeClient = new EventEmitter();
+  fakeClient.getNumberId = async (digits) => (digits === '919591152862' ? { _serialized: '919591152862@c.us' } : null);
+  fakeClient.sendMessage = async (chatId, media, opts) => {
+    fakeClient.lastCall = { chatId, media, opts };
+    return { id: { _serialized: 'true_919591152862@c.us_ABC' } };
+  };
+
+  const session = { ready: true, state: 'READY', client: fakeClient };
+  const transport = new WhatsAppWebTransport(session, { ackTimeoutMs: 50 }, {
+    MessageMedia: class {
+      constructor(mime, data, name) {
+        this.mime = mime;
+        this.data = data;
+        this.name = name;
+      }
+    },
+  });
+
+  // Unregistered recipient fails with UNREGISTERED_RECIPIENT
+  await assert.rejects(
+    () => transport.sendAlert({ digits: '910000000000', chatId: '910000000000@c.us', caption: 'test' }),
+    (err) => err.code === 'UNREGISTERED_RECIPIENT'
+  );
+
+  // Registered recipient succeeds with image Media
+  const res = await transport.sendAlert({
+    digits: '919591152862',
+    chatId: '919591152862@c.us',
+    caption: 'NEXGUARD — ACCIDENT ALERT',
+    imageBuffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    imageMime: 'image/jpeg',
+    imageName: 'snap.jpg',
+  });
+  assert.equal(res.recipient_chat_id, '919591152862@c.us');
+  assert.equal(res.message_id, 'true_919591152862@c.us_ABC');
+  assert.equal(fakeClient.lastCall.chatId, '919591152862@c.us');
+});
