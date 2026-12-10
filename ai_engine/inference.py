@@ -102,6 +102,10 @@ class InferenceEngine:
         self._snapshot_notice: str | None = None
         self._snapshot_notice_until: float = 0.0
         self._next_local_inc_num = 1
+        self._last_rendered_frame: np.ndarray | None = None
+        self._last_tracks: list[TrackState] = []
+        self._last_decision: AccidentDecision | None = None
+        self._last_raw_frame: np.ndarray | None = None
 
     def setup(self) -> None:
         self.settings.require_valid()
@@ -240,6 +244,128 @@ class InferenceEngine:
         if self._reader_thread is not None and self._reader_thread.is_alive():
             self._reader_thread.join(timeout=1.5)
         self.camera.release()
+        if not self.headless:
+            try:
+                cv2.destroyAllWindows()
+                cv2.waitKey(1)
+            except Exception:
+                pass
+
+    def handle_key(self, key_code: int) -> bool:
+        """Handle Q (quit), P (pause/resume), S (snapshot), R (reset). Returns False to quit."""
+        if key_code < 0:
+            return True
+        ch = chr(key_code & 0xFF).lower()
+        if ch == "q":
+            self._stop_event.set()
+            return False
+        if ch == "p":
+            self._paused = not self._paused
+            logger.info("Surveillance %s by user", "paused" if self._paused else "resumed")
+        elif ch == "s":
+            target = self._last_rendered_frame if self._last_rendered_frame is not None else self._last_raw_frame
+            if target is not None:
+                snap = self._save_snapshot(target, prefix=f"{self.settings.camera_id}_manual")
+                self._snapshot_notice = f"Snapshot saved: {snap.name}"
+                self._snapshot_notice_until = time.monotonic() + 3.0
+                logger.info("Manual snapshot saved to %s", snap)
+        elif ch == "r":
+            self.tracker.reset()
+            self.analyzer.reset()
+            self.active_incident_id = None
+            self._snapshot_notice = "Incident tracking reset"
+            self._snapshot_notice_until = time.monotonic() + 2.5
+            logger.info("Incident tracking reset by user")
+        return True
+
+    def _window_closed(self) -> bool:
+        if self.headless:
+            return False
+        try:
+            return cv2.getWindowProperty(self.WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1
+        except Exception:
+            return False
+
+    def run(self) -> int:
+        """Run the surveillance loop with OpenCV GUI window or headless mode."""
+        self.setup()
+        is_live = self.camera.spec.is_live
+        if is_live:
+            self._start_live_reader()
+
+        if not self.headless:
+            cv2.namedWindow(self.WINDOW_NAME, cv2.WINDOW_NORMAL)
+
+        try:
+            while not self._stop_event.is_set():
+                if self.max_frames is not None and self.frames_processed >= self.max_frames:
+                    break
+
+                if self._paused:
+                    if not self.headless and self._last_raw_frame is not None and self._last_decision is not None:
+                        paused_frame = render_surveillance_overlay(
+                            self._last_raw_frame,
+                            self._last_tracks,
+                            self._last_decision,
+                            OverlayState(
+                                camera_id=self.settings.camera_id,
+                                camera_location=self.settings.camera_location,
+                                processing_fps=self.fps_meter.fps,
+                                source_fps=self.camera.source_fps,
+                                whatsapp_status=self._get_whatsapp_status(),
+                                paused=True,
+                                incident_id=self.active_incident_id,
+                                snapshot_notice=self._snapshot_notice,
+                            ),
+                        )
+                        cv2.imshow(self.WINDOW_NAME, paused_frame)
+                        key = cv2.waitKey(40)
+                        if not self.handle_key(key) or self._window_closed():
+                            break
+                    else:
+                        time.sleep(0.05)
+                    continue
+
+                if is_live and self._buffer is not None:
+                    item = self._buffer.pop_latest(timeout=0.1)
+                    if item is None:
+                        if not self.headless:
+                            key = cv2.waitKey(10)
+                            if not self.handle_key(key) or self._window_closed():
+                                break
+                        continue
+                    _, frame = item
+                else:
+                    ok, frame = self.camera.read()
+                    if not ok or frame is None:
+                        logger.info("End of video stream reached (%d frames processed)", self.frames_processed)
+                        break
+
+                tick = self.limiter.pace()
+                self.fps_meter.tick(tick)
+                rendered, tracks, decision = self.process_frame(frame)
+                self._last_raw_frame = frame
+                self._last_tracks = tracks
+                self._last_decision = decision
+                self._last_rendered_frame = rendered
+
+                if not self.headless:
+                    cv2.imshow(self.WINDOW_NAME, rendered)
+                    key = cv2.waitKey(1)
+                    if not self.handle_key(key) or self._window_closed():
+                        break
+        finally:
+            self.stop()
+
+        stats = self.summary()
+        logger.info(
+            "Surveillance session ended (frames=%d, dropped=%d, avg_fps=%.2f, incidents=%d)",
+            stats.frames_processed,
+            stats.dropped_frames,
+            stats.avg_fps,
+            stats.incidents_confirmed,
+        )
+        return 0
 
     def summary(self) -> SurveillanceSummary:
         dropped = self._buffer.dropped_frames if self._buffer is not None else 0
