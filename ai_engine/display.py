@@ -1,11 +1,15 @@
-"""OpenCV GUI availability detection and Ubuntu headless guidance."""
+"""OpenCV GUI availability detection, full-screen management, and aspect-ratio letterboxing."""
 
 from __future__ import annotations
 
 import os
+import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 
 import cv2
+import numpy as np
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,110 @@ def detect_opencv_gui_backend() -> str:
     except Exception:
         pass
     return "UNKNOWN"
+
+
+def get_screen_resolution(default: tuple[int, int] = (1920, 1080)) -> tuple[int, int]:
+    """Detect primary display resolution without leaking GUI handles."""
+    if shutil.which("xrandr") and os.environ.get("DISPLAY"):
+        try:
+            proc = subprocess.run(["xrandr", "--current"], capture_output=True, text=True, timeout=2, check=False)
+            m = re.search(r"\*\s+.*?(\d{3,5})x(\d{3,5})", proc.stdout)
+            if not m:
+                m = re.search(r"current\s+(\d{3,5})\s*x\s*(\d{3,5})", proc.stdout)
+            if m:
+                w, h = int(m.group(1)), int(m.group(2))
+                if w >= 640 and h >= 480:
+                    return (w, h)
+        except Exception:
+            pass
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        try:
+            import tkinter as tk
+
+            root = tk.Tk()
+            root.withdraw()
+            w = int(root.winfo_screenwidth())
+            h = int(root.winfo_screenheight())
+            root.destroy()
+            if w >= 640 and h >= 480:
+                return (w, h)
+        except Exception:
+            pass
+    return default
+
+
+def letterbox_to_viewport(frame: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """Resize frame to fit (target_w, target_h) preserving aspect ratio without distortion."""
+    if frame is None or frame.size == 0 or target_w <= 0 or target_h <= 0:
+        return frame
+    src_h, src_w = frame.shape[:2]
+    if src_w == target_w and src_h == target_h:
+        return frame
+
+    scale = min(float(target_w) / float(src_w), float(target_h) / float(src_h))
+    new_w = max(2, int(round(src_w * scale)))
+    new_h = max(2, int(round(src_h * scale)))
+    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+    resized = cv2.resize(frame, (new_w, new_h), interpolation=interp)
+
+    if new_w == target_w and new_h == target_h:
+        return resized
+
+    canvas = np.zeros((target_h, target_w, 3), dtype=frame.dtype)
+    x_off = (target_w - new_w) // 2
+    y_off = (target_h - new_h) // 2
+    canvas[y_off : y_off + new_h, x_off : x_off + new_w] = resized
+    return canvas
+
+
+class WindowController:
+    """Manages large maximized OpenCV window, fullscreen toggle [F], and viewport sizing."""
+
+    def __init__(self, window_name: str, start_fullscreen: bool = False) -> None:
+        self.window_name = window_name
+        self.screen_w, self.screen_h = get_screen_resolution()
+        self.normal_w = max(960, int(self.screen_w * 0.92))
+        self.normal_h = max(540, int(self.screen_h * 0.90))
+        self.fullscreen = start_fullscreen
+        self._opened = False
+
+    def open(self) -> None:
+        cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
+        self._opened = True
+        self._apply_mode()
+
+    def _apply_mode(self) -> None:
+        if not self._opened:
+            return
+        try:
+            if self.fullscreen:
+                cv2.setWindowProperty(self.window_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+            else:
+                cv2.setWindowProperty(self.window_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
+                cv2.resizeWindow(self.window_name, self.normal_w, self.normal_h)
+                cv2.moveWindow(self.window_name, 0, 0)
+        except Exception:
+            pass
+
+    def toggle_fullscreen(self) -> bool:
+        self.fullscreen = not self.fullscreen
+        self._apply_mode()
+        return self.fullscreen
+
+    def viewport_size(self) -> tuple[int, int]:
+        if self.fullscreen:
+            return (self.screen_w, self.screen_h)
+        try:
+            rect = cv2.getWindowImageRect(self.window_name)
+            if rect and rect[2] >= 320 and rect[3] >= 240:
+                return (int(rect[2]), int(rect[3]))
+        except Exception:
+            pass
+        return (self.normal_w, self.normal_h)
+
+    def render_frame(self, frame: np.ndarray) -> np.ndarray:
+        vw, vh = self.viewport_size()
+        return letterbox_to_viewport(frame, vw, vh)
 
 
 def check_gui_available(probe_window: bool = False) -> DisplayStatus:

@@ -81,6 +81,11 @@ class AlertBridge:
             self._cached_status = label
         return label
 
+    def get_dispatch_status(self, incident_id: str) -> str | None:
+        """Return persisted dispatch status for incident_id without blocking."""
+        rec = self.store.get(incident_id)
+        return rec.dispatch_status if rec is not None else None
+
     def submit_incident(self, payload: dict[str, Any]) -> IncidentRecord:
         """Persist incident immediately and queue async dispatch to WhatsApp IPC."""
         inc_in = IncidentCreate(**payload)
@@ -150,3 +155,4 @@ class AlertBridge:
                     if self._stop.is_set():
                         break
                     self._dispatch_id(rec.incident_id)
+

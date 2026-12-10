@@ -97,7 +97,11 @@ def test_inference_engine_video_incident_and_keyboard_controls(tmp_path: Path) -
     assert video_path.read_bytes() == orig_bytes
     assert engine.summary().avg_fps <= 20.5
 
-    # Keyboard controls: P toggles pause, S saves manual snapshot, R resets incident ID, Q quits
+    # Keyboard controls: F toggles fullscreen, P toggles pause, S saves manual snapshot, R resets, Q quits
+    assert engine.handle_key(ord("f")) is True
+    assert engine.window.fullscreen is True
+    assert engine.handle_key(ord("f")) is True
+    assert engine.window.fullscreen is False
     assert engine.handle_key(ord("p")) is True
     assert engine._paused is True
     assert engine.handle_key(ord("p")) is True
@@ -108,3 +112,4 @@ def test_inference_engine_video_incident_and_keyboard_controls(tmp_path: Path) -
     assert engine.handle_key(ord("r")) is True
     assert engine.active_incident_id is None
     assert engine.handle_key(ord("q")) is False
+

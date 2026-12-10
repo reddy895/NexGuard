@@ -25,6 +25,10 @@ def test_q_key_and_window_destroy_cleanly(tmp_path: Path, monkeypatch: pytest.Mo
     destroyed = {"count": 0}
     shown = {"count": 0}
     monkeypatch.setattr(cv2, "namedWindow", lambda *a, **k: None)
+    monkeypatch.setattr(cv2, "setWindowProperty", lambda *a, **k: None)
+    monkeypatch.setattr(cv2, "resizeWindow", lambda *a, **k: None)
+    monkeypatch.setattr(cv2, "moveWindow", lambda *a, **k: None)
+    monkeypatch.setattr(cv2, "getWindowImageRect", lambda *a, **k: (0, 0, 1280, 720))
     monkeypatch.setattr(cv2, "imshow", lambda *a, **k: shown.__setitem__("count", shown["count"] + 1))
     monkeypatch.setattr(cv2, "getWindowProperty", lambda *a, **k: 1.0)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: destroyed.__setitem__("count", destroyed["count"] + 1))
@@ -74,3 +78,4 @@ def test_q_key_and_window_destroy_cleanly(tmp_path: Path, monkeypatch: pytest.Mo
     finally:
         bridge.stop()
         assert bridge._worker is None or not bridge._worker.is_alive()
+
