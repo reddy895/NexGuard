@@ -18,7 +18,22 @@ function normalizeRecipient(raw) {
   if (!raw) return '';
   const str = String(raw).trim();
   if (/x/i.test(str)) return str; // preserve placeholder so validator detects it
-  return str.replace(/[^\d]/g, '');
+  const digits = str.replace(/[^\d]/g, '');
+  if (digits.length === 10 && /^[6-9]/.test(digits)) {
+    return `91${digits}`;
+  }
+  if (digits.length === 11 && /^0[6-9]/.test(digits)) {
+    return `91${digits.slice(1)}`;
+  }
+  return digits;
+}
+
+function formatInternationalPhone(raw) {
+  const digits = normalizeRecipient(raw);
+  if (digits && /^\d+$/.test(digits)) {
+    return `+${digits}`;
+  }
+  return digits;
 }
 
 function validateRecipient(target) {
@@ -37,7 +52,7 @@ function loadConfig(env = process.env) {
   const logsDirRaw = env.LOGS_DIR || 'storage/logs';
   const logsDir = path.isAbsolute(logsDirRaw) ? logsDirRaw : path.resolve(ROOT_DIR, logsDirRaw);
 
-  const target = normalizeRecipient(env.WHATSAPP_TARGET || env.WHATSAPP_TARGET_NUMBER || '91XXXXXXXXXX');
+  const target = normalizeRecipient(env.WHATSAPP_TARGET || env.WHATSAPP_TARGET_NUMBER || '9591152862');
   const testMode = parseBool(env.NEXGUARD_TEST_MODE, false);
   const productionDispatch = parseBool(env.WHATSAPP_PRODUCTION_DISPATCH, false);
 
@@ -80,5 +95,7 @@ module.exports = {
   loadConfig,
   validateConfig,
   normalizeRecipient,
+  formatInternationalPhone,
   validateRecipient,
 };
+

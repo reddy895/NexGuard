@@ -16,6 +16,7 @@ class IncidentCreate(BaseModel):
     kinematic_score: float = Field(default=0.0, ge=0.0, le=1.0)
     motion_state: str = "COLLISION_CUE"
     involved_track_ids: list[int] = Field(default_factory=list)
+    damage_assessment: str = "UNKNOWN"
     snapshot_path: str
     timestamp: str
 
@@ -41,3 +42,4 @@ class HealthStatus(BaseModel):
     pending_dispatches: int
     whatsapp_state: str
     whatsapp_ready: bool
+

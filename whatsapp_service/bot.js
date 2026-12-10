@@ -80,6 +80,9 @@ function createServer({ config, sessionManager, dispatcher }) {
           camera_id: body.camera_id,
           camera_location: body.camera_location,
           confidence: body.confidence !== undefined ? Number(body.confidence) : undefined,
+          damage_assessment: body.damage_assessment,
+          vehicle_track_id: body.vehicle_track_id,
+          involved_track_ids: body.involved_track_ids,
           timestamp: body.timestamp,
           target: body.target,
         };

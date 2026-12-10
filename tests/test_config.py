@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from ai_engine.config import Settings, inspect_hardware, load_settings, resolve_device
+from ai_engine.config import (
+    Settings,
+    format_international_phone,
+    inspect_hardware,
+    load_settings,
+    normalize_whatsapp_target,
+    resolve_device,
+)
 
 
 def test_default_settings_are_valid() -> None:
@@ -65,3 +72,9 @@ def test_inspect_hardware_reports_cpu_and_torch() -> None:
     hw = inspect_hardware()
     assert hw["cpu_count"] >= 1
     assert hw["torch_available"] is True
+
+
+def test_indian_phone_number_normalization() -> None:
+    assert normalize_whatsapp_target("9591152862") == "919591152862"
+    assert normalize_whatsapp_target("+91 95911-52862") == "919591152862"
+    assert format_international_phone("9591152862") == "+919591152862"

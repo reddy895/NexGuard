@@ -7,16 +7,18 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { loadConfig, validateConfig, validateRecipient } = require('../config');
+const { loadConfig, validateConfig, validateRecipient, normalizeRecipient, formatInternationalPhone } = require('../config');
 const { formatIncidentMessage } = require('../formatter');
 const { WhatsAppSessionManager } = require('../qr_auth');
 
-test('validateRecipient accepts digits and rejects placeholder', () => {
+test('validateRecipient accepts digits, normalizes Indian 10-digit numbers, and rejects placeholder', () => {
   assert.equal(validateRecipient('91XXXXXXXXXX').valid, false);
   assert.equal(validateRecipient('abc').valid, false);
-  const ok = validateRecipient('919876543210');
+  assert.equal(normalizeRecipient('9591152862'), '919591152862');
+  assert.equal(formatInternationalPhone('9591152862'), '+919591152862');
+  const ok = validateRecipient(normalizeRecipient('9591152862'));
   assert.equal(ok.valid, true);
-  assert.equal(ok.chatId, '919876543210@c.us');
+  assert.equal(ok.chatId, '919591152862@c.us');
 });
 
 test('validateConfig enforces valid recipient when productionDispatch=true', () => {
@@ -31,18 +33,24 @@ test('validateConfig enforces valid recipient when productionDispatch=true', () 
 
 test('formatIncidentMessage produces exact NexGuard emergency layout', () => {
   const text = formatIncidentMessage({
-    incident_id: 'NG-00001',
+    incident_id: 'NG-00012',
     camera_id: 'CAM-01',
+    involved_track_ids: [7],
     camera_location: 'Highway Gate 3',
     confidence: 0.94,
+    damage_assessment: 'Major visible damage',
     timestamp: '2026-12-10 17:30:00',
   });
-  assert.ok(text.includes('NEXGUARD EMERGENCY ALERT'));
-  assert.ok(text.includes('Incident: NG-00001'));
-  assert.ok(text.includes('Camera: CAM-01'));
+  assert.ok(text.includes('NEXGUARD — ACCIDENT ALERT'));
+  assert.ok(text.includes('An accident has been detected.'));
+  assert.ok(text.includes('Incident ID: NG-00012'));
+  assert.ok(text.includes('Camera ID: CAM-01'));
+  assert.ok(text.includes('Vehicle Track ID: 07'));
+  assert.ok(text.includes('Accident Confidence: 94%'));
+  assert.ok(text.includes('Damage Assessment: Major visible damage'));
   assert.ok(text.includes('Location: Highway Gate 3'));
-  assert.ok(text.includes('Confidence: 94%'));
   assert.ok(text.includes('Timestamp: 2026-12-10 17:30:00'));
+  assert.ok(text.includes('Evidence: Accident snapshot attached.'));
 });
 
 test('WhatsAppSessionManager tracks QR, authentication, ready, and disconnect states', async () => {
@@ -95,3 +103,4 @@ test('WhatsAppSessionManager tracks QR, authentication, ready, and disconnect st
   await mgr.stop();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+

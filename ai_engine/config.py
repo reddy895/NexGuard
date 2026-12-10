@@ -27,6 +27,27 @@ def _parse_bool(value: str | bool | None, default: bool) -> bool:
     raise ValueError(f"Invalid boolean value: {value!r}")
 
 
+def normalize_whatsapp_target(raw: str) -> str:
+    """Normalize a phone number to international digits (10-digit Indian -> 91XXXXXXXXXX)."""
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return ""
+    if any(ch in cleaned.lower() for ch in ("x",)):
+        return cleaned
+    digits = "".join(ch for ch in cleaned if ch.isdigit())
+    if len(digits) == 10 and digits[0] in "6789":
+        return f"91{digits}"
+    if len(digits) == 11 and digits.startswith("0") and digits[1] in "6789":
+        return f"91{digits[1:]}"
+    return digits
+
+
+def format_international_phone(raw: str) -> str:
+    """Return E.164 display form (e.g. +919591152862) for normalized digits."""
+    digits = normalize_whatsapp_target(raw)
+    if digits and digits.isdigit():
+        return f"+{digits}"
+    return digits
 def _parse_int_tuple(value: str | tuple[int, ...], default: tuple[int, ...]) -> tuple[int, ...]:
     if isinstance(value, tuple):
         return value
@@ -118,6 +139,8 @@ class Settings:
 
     spatial_model_path: Path = field(default_factory=lambda: ROOT_DIR / "models/accident_spatial.pt")
     temporal_model_path: Path = field(default_factory=lambda: ROOT_DIR / "models/accident_temporal.pt")
+    damage_model_path: Path = field(default_factory=lambda: ROOT_DIR / "models/vehicle_damage.pt")
+    damage_assess_interval_frames: int = 10
     accident_threshold: float = 0.65
     temporal_window: int = 12
     confirm_frames: int = 5
@@ -131,7 +154,7 @@ class Settings:
 
     whatsapp_ipc_url: str = "http://127.0.0.1:8001"
     whatsapp_api_key: str = "change-me-local-ipc-key"
-    whatsapp_target: str = "91XXXXXXXXXX"
+    whatsapp_target: str = "919591152862"
     whatsapp_production_dispatch: bool = False
     test_mode: bool = False
     dispatch_timeout_seconds: float = 10.0
@@ -233,6 +256,12 @@ def load_settings(env_path: str | Path | None = None, base_dir: Path | None = No
         temporal_model_path=_resolve_path(
             get_val("TEMPORAL_MODEL_PATH", "NEXGUARD_TEMPORAL_MODEL", default="models/accident_temporal.pt"), root
         ),
+        damage_model_path=_resolve_path(
+            get_val("DAMAGE_MODEL_PATH", default="models/vehicle_damage.pt"), root
+        ),
+        damage_assess_interval_frames=max(
+            1, int(get_val("DAMAGE_ASSESS_INTERVAL_FRAMES", default="10"))
+        ),
         accident_threshold=float(get_val("ACCIDENT_THRESHOLD", "NEXGUARD_ACCIDENT_THRESHOLD", default="0.65")),
         temporal_window=int(get_val("TEMPORAL_WINDOW", "NEXGUARD_TEMPORAL_WINDOW", default="12")),
         confirm_frames=int(get_val("CONFIRM_FRAMES", "NEXGUARD_CONFIRM_FRAMES", default="5")),
@@ -244,7 +273,9 @@ def load_settings(env_path: str | Path | None = None, base_dir: Path | None = No
         log_level=get_val("LOG_LEVEL", "NEXGUARD_LOG_LEVEL", default="INFO").upper(),
         whatsapp_ipc_url=get_val("WHATSAPP_IPC_URL", "WHATSAPP_DISPATCH_URL", default="http://127.0.0.1:8001").rstrip("/"),
         whatsapp_api_key=get_val("WHATSAPP_API_KEY", "NEXGUARD_API_KEY", default="change-me-local-ipc-key"),
-        whatsapp_target=get_val("WHATSAPP_TARGET", "WHATSAPP_TARGET_NUMBER", default="91XXXXXXXXXX"),
+        whatsapp_target=normalize_whatsapp_target(
+            get_val("WHATSAPP_TARGET", "WHATSAPP_TARGET_NUMBER", default="9591152862")
+        ),
         whatsapp_production_dispatch=_parse_bool(merged.get("WHATSAPP_PRODUCTION_DISPATCH"), False),
         test_mode=_parse_bool(merged.get("NEXGUARD_TEST_MODE"), False),
         dispatch_timeout_seconds=float(get_val("DISPATCH_TIMEOUT_SECONDS", "NEXGUARD_DISPATCH_TIMEOUT", default="10.0")),

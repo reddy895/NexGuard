@@ -54,11 +54,14 @@ class WhatsAppIpcClient:
         """Send an incident + snapshot image to Node.js WhatsApp dispatcher with retries."""
         url = f"{self.base_url}/dispatch"
         headers = {"X-API-Key": self.api_key}
+        track_str = ", ".join(f"{tid:02d}" for tid in record.involved_track_ids) if record.involved_track_ids else "N/A"
         form_data = {
             "incident_id": record.incident_id,
             "camera_id": record.camera_id,
             "camera_location": record.camera_location,
             "confidence": str(record.confidence),
+            "damage_assessment": record.damage_assessment,
+            "vehicle_track_id": track_str,
             "timestamp": record.timestamp,
         }
 
@@ -113,3 +116,4 @@ class WhatsAppIpcClient:
 
         logger.error("WhatsApp dispatch failed for %s: %s", record.incident_id, last_error)
         return DispatchOutcome(status="failed", detail=last_error)
+
