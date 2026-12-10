@@ -66,17 +66,27 @@ def run_surveillance_session(
     bridge = AlertBridge(settings=settings)
     bridge.refresh_health_once()
     bridge.start()
-    engine = InferenceEngine(
-        settings=settings,
-        source=selected.spec.raw,
-        headless=headless,
-        realtime_playback=selected.realtime_playback,
-        max_frames=max_frames,
-        start_fullscreen=start_fullscreen,
-        alert_bridge=bridge,
-    )
     try:
-        return engine.run()
+        current = selected
+        while True:
+            use_fs = bool(start_fullscreen or (not current.spec.is_live))
+            engine = InferenceEngine(
+                settings=settings,
+                source=current.spec.raw,
+                headless=headless,
+                realtime_playback=current.realtime_playback,
+                max_frames=max_frames,
+                start_fullscreen=use_fs,
+                alert_bridge=bridge,
+            )
+            rc = engine.run()
+            if engine.next_action == "select_new" and not headless:
+                try:
+                    current = prompt_input_source(default_camera_source=settings.camera_source)
+                    continue
+                except (EOFError, KeyboardInterrupt):
+                    break
+            return rc
     finally:
         bridge.stop()
 
@@ -152,7 +162,7 @@ def main(
             selected,
             args.headless,
             args.max_frames,
-            start_fullscreen=args.fullscreen,
+            start_fullscreen=bool(args.fullscreen or (not selected.spec.is_live)),
         )
     except KeyboardInterrupt:
         print("\nInterrupted by user; shutting down cleanly.")

@@ -36,6 +36,9 @@ class SurveillanceSummary:
     avg_latency_ms: float
     incidents_confirmed: int
     last_incident_id: str | None
+    playback_fps: float = 0.0
+    avg_delay_ms: float = 0.0
+    queue_size: int = 0
 
 
 class InferenceEngine:
@@ -106,16 +109,29 @@ class InferenceEngine:
 
         self.limiter = FpsLimiter(settings.max_fps)
         self.fps_meter = RollingFps(window=30)
+        self.playback_fps_meter = RollingFps(window=30)
         self.latency_meter = RollingLatency(window=30)
+        self.delay_meter = RollingLatency(window=30)
 
         self.frames_processed = 0
         self.frames_skipped = 0
         self.incidents_confirmed = 0
         self.active_incident_id: str | None = None
+        self.next_action: str = "quit"
         self._paused = False
+        self._video_completed = False
         self._stop_event = threading.Event()
-        self._buffer: BoundedFrameBuffer | None = None
+        self._capture_eof = threading.Event()
+        self._state_lock = threading.RLock()
+        self._seek_lock = threading.Lock()
+        self._pending_seek_delta: float | None = None
+        self._pending_replay = False
+        self._display_buffer: BoundedFrameBuffer | None = None
+        self._ai_buffer: BoundedFrameBuffer | None = None
         self._reader_thread: threading.Thread | None = None
+        self._ai_thread: threading.Thread | None = None
+        self._playback_anchor_mono: float | None = None
+        self._playback_anchor_frames: int = 0
         self._snapshot_notice: str | None = None
         self._snapshot_notice_until: float = 0.0
         self._last_rendered_frame: np.ndarray | None = None
@@ -129,40 +145,116 @@ class InferenceEngine:
         self.settings.snapshots_dir.mkdir(parents=True, exist_ok=True)
         self.settings.incidents_dir.mkdir(parents=True, exist_ok=True)
         self.detector.load()
+        if hasattr(self.detector, "warmup"):
+            self.detector.warmup()
         self.analyzer.load()
         self.damage_assessor.load()
         self.camera.open()
         logger.info(
-            "InferenceEngine ready (device=%s, max_fps=%d, source=%s, damage_model=%s, gpu_mem=%s)",
+            "InferenceEngine ready (device=%s, max_fps=%d, source=%s, source_fps=%.2f, damage_model=%s, gpu_mem=%s)",
             self.settings.resolved_device(),
             self.settings.max_fps,
             self.camera.spec.display_name,
+            self.camera.source_fps,
             self.damage_assessor.is_model_available,
             get_gpu_memory_mb(),
         )
 
-    def _start_live_reader(self) -> None:
-        self._buffer = BoundedFrameBuffer(maxsize=4)
+    def _start_pipeline_threads(self, async_ai: bool) -> None:
+        self._capture_eof.clear()
+        is_live = self.camera.spec.is_live
+        self._display_buffer = BoundedFrameBuffer(maxsize=2 if is_live else 12)
+        self._ai_buffer = BoundedFrameBuffer(maxsize=2 if is_live else 1) if async_ai else None
 
-        def _reader() -> None:
-            assert self._buffer is not None
+        def _capture_loop() -> None:
+            assert self._display_buffer is not None
+            frame_seq = 0
             while not self._stop_event.is_set():
-                if self._paused:
-                    time.sleep(0.03)
+                replay_req = False
+                seek_req: float | None = None
+                with self._seek_lock:
+                    if self._pending_replay:
+                        replay_req = True
+                        self._pending_replay = False
+                    elif self._pending_seek_delta is not None:
+                        seek_req = self._pending_seek_delta
+                        self._pending_seek_delta = None
+
+                if replay_req and not is_live:
+                    self.camera.seek_frame(0)
+                    self._display_buffer.clear()
+                    if self._ai_buffer is not None:
+                        self._ai_buffer.clear()
+                    self._capture_eof.clear()
+                elif seek_req is not None and not is_live:
+                    self.camera.seek_delta_seconds(seek_req)
+                    self._display_buffer.clear()
+                    if self._ai_buffer is not None:
+                        self._ai_buffer.clear()
+                    self._capture_eof.clear()
+
+                if self._paused or self._capture_eof.is_set():
+                    time.sleep(0.02)
                     continue
+
                 try:
                     ok, frame = self.camera.read()
                 except Exception as exc:
-                    logger.warning("Live capture read error: %s", exc)
-                    time.sleep(min(self.settings.reconnect_seconds, 2.0))
+                    logger.warning("Capture read error: %s", exc)
+                    time.sleep(min(self.settings.reconnect_seconds, 1.5))
                     continue
-                if not ok or frame is None:
-                    time.sleep(0.02)
-                    continue
-                self._buffer.push(frame)
 
-        self._reader_thread = threading.Thread(target=_reader, name="nexguard-capture", daemon=True)
+                if not ok or frame is None:
+                    if not is_live:
+                        self._capture_eof.set()
+                    else:
+                        time.sleep(0.02)
+                    continue
+
+                frame_seq += 1
+                ts = time.monotonic()
+                payload = (self.camera.current_frame_index or frame_seq, ts, frame)
+                if is_live:
+                    self._display_buffer.push(payload, timestamp=ts)
+                    if self._ai_buffer is not None:
+                        self._ai_buffer.push(payload, timestamp=ts)
+                else:
+                    while not self._stop_event.is_set():
+                        with self._seek_lock:
+                            if self._pending_replay or self._pending_seek_delta is not None:
+                                break
+                        if self._display_buffer.push_blocking(payload, timestamp=ts, timeout=0.05):
+                            break
+
+        def _ai_loop() -> None:
+            assert self._ai_buffer is not None
+            while not self._stop_event.is_set():
+                if self.max_frames is not None and self.frames_processed >= self.max_frames:
+                    break
+                if self._paused:
+                    time.sleep(0.03)
+                    continue
+                item = self._ai_buffer.pop_latest(timeout=0.05)
+                if item is None:
+                    continue
+                _, payload = item
+                _, captured_at, ai_frame = payload
+                self.delay_meter.add((time.monotonic() - captured_at) * 1000.0)
+                tick = self.limiter.pace()
+                self.fps_meter.tick(tick)
+                try:
+                    self.process_frame(ai_frame)
+                except Exception as exc:
+                    logger.error("Async AI worker error (continuing playback): %s", exc)
+                if self.max_frames is not None and self.frames_processed >= self.max_frames:
+                    self._stop_event.set()
+                    break
+
+        self._reader_thread = threading.Thread(target=_capture_loop, name="nexguard-capture", daemon=True)
         self._reader_thread.start()
+        if async_ai:
+            self._ai_thread = threading.Thread(target=_ai_loop, name="nexguard-ai", daemon=True)
+            self._ai_thread.start()
 
     def _save_snapshot(self, frame: np.ndarray, prefix: str) -> Path:
         self.settings.snapshots_dir.mkdir(parents=True, exist_ok=True)
@@ -182,37 +274,62 @@ class InferenceEngine:
             return f"{label} ({target_disp})" if target_disp and label == "CONNECTED" else label
         return "DISCONNECTED"
 
-    def _overlay_state(self, paused: bool = False) -> OverlayState:
-        primary = self.incident_manager.primary_active_incident()
-        if primary is not None:
-            if primary.alert_dispatched:
-                disp = "ALERT_DISPATCHED"
-            elif primary.alert_pending:
-                disp = "ALERT_PENDING"
-            else:
-                disp = primary.state.value
-        elif self.incident_manager.history:
-            last_h = self.incident_manager.history[-1]
-            disp = "ALERT_DISPATCHED" if last_h.alert_dispatched else "ALERT_PENDING"
-        else:
-            disp = "IDLE"
+    def _progress_label(self) -> str:
+        if self.camera.spec.is_live or self.camera.total_frames <= 0:
+            return ""
+        fps = self.camera.source_fps if self.camera.source_fps > 0 else 25.0
+        cur_s = float(self.camera.current_frame_index) / fps
+        tot_s = float(self.camera.total_frames) / fps
+        return f"{cur_s:.1f}s/{tot_s:.1f}s"
 
-        return OverlayState(
-            camera_id=self.settings.camera_id,
-            camera_location=self.settings.camera_location,
-            processing_fps=self.fps_meter.fps,
-            avg_latency_ms=self.latency_meter.avg_ms,
-            source_fps=self.camera.source_fps,
-            whatsapp_status=self._get_whatsapp_status(),
-            lifecycle_state=self.incident_manager.current_state(),
-            involved_tracks=self.incident_manager.active_involved_track_map(),
-            suspected_tracks=self._last_suspected_tracks,
-            primary_incident=primary,
-            dispatch_status=disp,
-            paused=paused,
-            fullscreen=self.window.fullscreen,
-            snapshot_notice=self._snapshot_notice,
-        )
+    def _overlay_state(self, paused: bool = False) -> OverlayState:
+        with self._state_lock:
+            primary = self.incident_manager.primary_active_incident()
+            if primary is not None:
+                if primary.alert_dispatched:
+                    disp = "ALERT_DISPATCHED"
+                elif primary.alert_pending:
+                    disp = "ALERT_PENDING"
+                else:
+                    disp = primary.state.value
+            elif self.incident_manager.history:
+                last_h = self.incident_manager.history[-1]
+                disp = "ALERT_DISPATCHED" if last_h.alert_dispatched else "ALERT_PENDING"
+            else:
+                disp = "IDLE"
+
+            dropped = 0
+            q_size = 0
+            if self._ai_buffer is not None:
+                dropped += self._ai_buffer.dropped_frames
+                q_size += len(self._ai_buffer)
+            if self._display_buffer is not None:
+                dropped += self._display_buffer.dropped_frames
+                q_size += len(self._display_buffer)
+
+            return OverlayState(
+                camera_id=self.settings.camera_id,
+                camera_location=self.settings.camera_location,
+                processing_fps=self.fps_meter.fps,
+                avg_latency_ms=self.latency_meter.avg_ms,
+                source_fps=self.camera.source_fps,
+                whatsapp_status=self._get_whatsapp_status(),
+                lifecycle_state=self.incident_manager.current_state(),
+                involved_tracks=self.incident_manager.active_involved_track_map(),
+                suspected_tracks=set(self._last_suspected_tracks),
+                primary_incident=primary,
+                dispatch_status=disp,
+                paused=paused,
+                fullscreen=self.window.fullscreen,
+                snapshot_notice=self._snapshot_notice,
+                playback_fps=self.playback_fps_meter.fps or self.camera.source_fps,
+                frame_delay_ms=self.delay_meter.avg_ms,
+                dropped_frames=dropped,
+                queue_size=q_size,
+                is_video_upload=not self.camera.spec.is_live,
+                video_completed=self._video_completed,
+                progress_text=self._progress_label(),
+            )
 
     def _assess_incident_damage(
         self,
@@ -262,68 +379,97 @@ class InferenceEngine:
     def process_frame(self, frame: np.ndarray) -> tuple[np.ndarray, list[TrackState], AccidentDecision]:
         t0 = time.monotonic()
         detections = self.detector.detect(frame)
-        tracks = self.tracker.update(detections, frame.shape)
-        kinematics = assess_kinematics(tracks, frame.shape)
-        decision = self.analyzer.analyze(frame, kinematics, vehicle_count=len(tracks))
-        self.frames_processed += 1
+        with self._state_lock:
+            tracks = self.tracker.update(detections, frame.shape)
+            kinematics = assess_kinematics(tracks, frame.shape)
+            decision = self.analyzer.analyze(frame, kinematics, vehicle_count=len(tracks))
+            self.frames_processed += 1
 
-        # 1. Update persistent incident lifecycle with active/retained tracks
-        self.incident_manager.set_potential(decision.accident_status == "SUSPECTED")
-        cleared = self.incident_manager.step_tracks(self.tracker.retained_track_ids())
-        for c_inc in cleared:
-            for tid in c_inc.involved_track_ids:
-                self.damage_assessor.clear_track(tid)
+            # 1. Update persistent incident lifecycle with active/retained tracks
+            self.incident_manager.set_potential(decision.accident_status == "SUSPECTED")
+            cleared = self.incident_manager.step_tracks(self.tracker.retained_track_ids())
+            for c_inc in cleared:
+                for tid in c_inc.involved_track_ids:
+                    self.damage_assessor.clear_track(tid)
 
-        # 2. Register newly confirmed collision or update existing active incident
-        self._last_suspected_tracks = (
-            set(decision.suspected_track_ids) if decision.accident_status == "SUSPECTED" else set()
-        )
-        new_incident: ManagedIncident | None = None
-        if decision.accident_status == "CONFIRMED" and tracks:
-            involved = select_accident_involved_tracks(tracks, kinematics, frame.shape)
-            if involved:
-                fh, fw = frame.shape[:2]
-                by_id = {t.track_id: t for t in tracks}
-                centers = [by_id[tid].center for tid in involved if tid in by_id]
-                centroid = (
-                    (sum(c[0] for c in centers) / len(centers) / max(fw, 1), sum(c[1] for c in centers) / len(centers) / max(fh, 1))
-                    if centers
-                    else None
-                )
-                inc, is_new = self.incident_manager.register_confirmation(
-                    involved_track_ids=involved,
-                    confidence=decision.combined_confidence,
-                    centroid=centroid,
-                )
-                if is_new:
-                    new_incident = inc
-                    self.active_incident_id = inc.incident_id
-                    self._assess_incident_damage(frame, tracks, inc, force=True)
+            # 2. Register newly confirmed collision or update existing active incident
+            self._last_suspected_tracks = (
+                set(decision.suspected_track_ids) if decision.accident_status == "SUSPECTED" else set()
+            )
+            new_incident: ManagedIncident | None = None
+            if decision.accident_status == "CONFIRMED" and tracks:
+                involved = select_accident_involved_tracks(tracks, kinematics, frame.shape)
+                if involved:
+                    fh, fw = frame.shape[:2]
+                    by_id = {t.track_id: t for t in tracks}
+                    centers = [by_id[tid].center for tid in involved if tid in by_id]
+                    centroid = (
+                        (sum(c[0] for c in centers) / len(centers) / max(fw, 1), sum(c[1] for c in centers) / len(centers) / max(fh, 1))
+                        if centers
+                        else None
+                    )
+                    inc, is_new = self.incident_manager.register_confirmation(
+                        involved_track_ids=involved,
+                        confidence=decision.combined_confidence,
+                        centroid=centroid,
+                    )
+                    if is_new:
+                        new_incident = inc
+                        self.active_incident_id = inc.incident_id
+                        self._assess_incident_damage(frame, tracks, inc, force=True)
 
-        # 3. Assess damage on ongoing active accident tracks (throttled per track_id)
-        for inc in self.incident_manager.active_incidents:
-            if inc is not new_incident:
-                self._assess_incident_damage(frame, tracks, inc, force=False)
+            # 3. Assess damage on ongoing active accident tracks (throttled per track_id)
+            for inc in self.incident_manager.active_incidents:
+                if inc is not new_incident:
+                    self._assess_incident_damage(frame, tracks, inc, force=False)
 
-        self._sync_bridge_statuses()
-        self.latency_meter.add((time.monotonic() - t0) * 1000.0)
+            self._sync_bridge_statuses()
+            self.latency_meter.add((time.monotonic() - t0) * 1000.0)
 
-        now_mono = time.monotonic()
-        if self._snapshot_notice and now_mono > self._snapshot_notice_until:
-            self._snapshot_notice = None
+            now_mono = time.monotonic()
+            if self._snapshot_notice and now_mono > self._snapshot_notice_until:
+                self._snapshot_notice = None
 
-        rendered = render_surveillance_overlay(frame, tracks, decision, self._overlay_state(paused=self._paused))
-
-        # 4. Immediate snapshot & WhatsApp dispatch on newly confirmed incident
-        if new_incident is not None:
-            self._dispatch_new_incident(rendered, new_incident, decision)
-            # Refresh HUD/red box if official incident ID changed (e.g. from IncidentStore)
+            self._last_raw_frame = frame
+            self._last_tracks = list(tracks)
+            self._last_decision = decision
             rendered = render_surveillance_overlay(frame, tracks, decision, self._overlay_state(paused=self._paused))
 
-        if self.incident_manager.primary_active_incident() is None:
-            self.active_incident_id = None
+            # 4. Immediate snapshot & non-blocking WhatsApp dispatch on newly confirmed incident
+            if new_incident is not None:
+                self._dispatch_new_incident(rendered, new_incident, decision)
+                rendered = render_surveillance_overlay(frame, tracks, decision, self._overlay_state(paused=self._paused))
 
-        return rendered, tracks, decision
+            self._last_rendered_frame = rendered
+            if self.incident_manager.primary_active_incident() is None:
+                self.active_incident_id = None
+
+            return rendered, tracks, decision
+
+    def _render_latest_state(self, frame: np.ndarray) -> np.ndarray:
+        """Render the display frame cleanly using latest published tracks/decision without waiting on AI."""
+        with self._state_lock:
+            now_mono = time.monotonic()
+            if self._snapshot_notice and now_mono > self._snapshot_notice_until:
+                self._snapshot_notice = None
+            self._sync_bridge_statuses()
+            tracks = list(self._last_tracks)
+            decision = self._last_decision or AccidentDecision(
+                spatial_prob=0.0,
+                temporal_prob=0.0,
+                kinematic_score=0.0,
+                combined_confidence=0.0,
+                motion_state="NORMAL",
+                accident_status="NORMAL",
+                confirmed_now=False,
+                consecutive_hits=0,
+                involved_track_ids=(),
+            )
+            state = self._overlay_state(paused=self._paused)
+        rendered = render_surveillance_overlay(frame, tracks, decision, state)
+        self._last_raw_frame = frame
+        self._last_rendered_frame = rendered
+        return rendered
 
     def _dispatch_new_incident(
         self,
@@ -371,10 +517,14 @@ class InferenceEngine:
 
     def stop(self) -> None:
         self._stop_event.set()
-        if self._buffer is not None:
-            self._buffer.close()
+        if self._display_buffer is not None:
+            self._display_buffer.close()
+        if self._ai_buffer is not None:
+            self._ai_buffer.close()
         if self._reader_thread is not None and self._reader_thread.is_alive():
             self._reader_thread.join(timeout=1.5)
+        if self._ai_thread is not None and self._ai_thread.is_alive():
+            self._ai_thread.join(timeout=2.0)
         self.camera.release()
         if not self.headless:
             try:
@@ -383,12 +533,45 @@ class InferenceEngine:
             except Exception:
                 pass
 
+    def _request_seek(self, delta_seconds: float) -> None:
+        if self.camera.spec.is_live:
+            return
+        with self._seek_lock:
+            self._pending_seek_delta = (self._pending_seek_delta or 0.0) + float(delta_seconds)
+        self._video_completed = False
+        self._playback_anchor_mono = None
+        dir_label = f"+{delta_seconds:.0f}s" if delta_seconds > 0 else f"{delta_seconds:.0f}s"
+        self._snapshot_notice = f"Seek {dir_label}"
+        self._snapshot_notice_until = time.monotonic() + 1.5
+
+    def _request_replay(self) -> None:
+        if self.camera.spec.is_live:
+            return
+        with self._seek_lock:
+            self._pending_replay = True
+        self._video_completed = False
+        self._paused = False
+        self._playback_anchor_mono = None
+        self._snapshot_notice = "Replaying video (saved incidents preserved)"
+        self._snapshot_notice_until = time.monotonic() + 2.5
+
     def handle_key(self, key_code: int) -> bool:
-        """Handle F (fullscreen), Q (quit), P (pause), S (snapshot), R (reset). Returns False to quit."""
+        """Handle SPACE/P (pause), F (fullscreen), Q (quit), LEFT/RIGHT (seek), S (snapshot), R (reset/replay)."""
         if key_code < 0:
+            return True
+        if key_code in {65361, 2424832, 81} and key_code != ord("Q"):
+            self._request_seek(-5.0)
+            return True
+        if key_code in {65363, 2555904, 83} and key_code != ord("S"):
+            self._request_seek(5.0)
             return True
         ch = chr(key_code & 0xFF).lower()
         if ch == "q":
+            self.next_action = "quit"
+            self._stop_event.set()
+            return False
+        if ch == "n" and self._video_completed:
+            self.next_action = "select_new"
             self._stop_event.set()
             return False
         if ch == "f":
@@ -396,9 +579,15 @@ class InferenceEngine:
             self._snapshot_notice = "Fullscreen ON" if fs else "Windowed mode"
             self._snapshot_notice_until = time.monotonic() + 2.0
             logger.info("Display switched to %s", "fullscreen" if fs else "windowed")
-        elif ch == "p":
-            self._paused = not self._paused
-            logger.info("Surveillance %s by user", "paused" if self._paused else "resumed")
+        elif ch in {"p", " "}:
+            if not self._video_completed:
+                self._paused = not self._paused
+                self._playback_anchor_mono = None
+                logger.info("Surveillance %s by user", "paused" if self._paused else "resumed")
+        elif ch in {",", "["}:
+            self._request_seek(-5.0)
+        elif ch in {".", "]"}:
+            self._request_seek(5.0)
         elif ch == "s":
             target = self._last_rendered_frame if self._last_rendered_frame is not None else self._last_raw_frame
             if target is not None:
@@ -407,15 +596,27 @@ class InferenceEngine:
                 self._snapshot_notice_until = time.monotonic() + 3.0
                 logger.info("Manual snapshot saved to %s", snap)
         elif ch == "r":
-            self.tracker.reset()
-            self.analyzer.reset()
-            self.damage_assessor.reset()
-            self.incident_manager.reset()
-            self.active_incident_id = None
-            self._snapshot_notice = "Incident tracking reset"
-            self._snapshot_notice_until = time.monotonic() + 2.5
-            logger.info("Incident tracking reset by user")
+            if self._video_completed and not self.camera.spec.is_live:
+                self._request_replay()
+            else:
+                with self._state_lock:
+                    self.tracker.reset()
+                    self.analyzer.reset()
+                    self.damage_assessor.reset()
+                    self.incident_manager.reset()
+                    self.active_incident_id = None
+                    self._last_suspected_tracks = set()
+                self._snapshot_notice = "Incident tracking reset"
+                self._snapshot_notice_until = time.monotonic() + 2.5
+                logger.info("Incident tracking reset by user")
         return True
+
+    @staticmethod
+    def _poll_key(delay_ms: int) -> int:
+        # Honor test monkeypatches on cv2.waitKey while using waitKeyEx for desktop arrow keys.
+        if getattr(cv2.waitKey, "__module__", "cv2") != "cv2" or not hasattr(cv2, "waitKeyEx"):
+            return int(cv2.waitKey(delay_ms))
+        return int(cv2.waitKeyEx(delay_ms))
 
     def _window_closed(self) -> bool:
         if self.headless:
@@ -425,63 +626,116 @@ class InferenceEngine:
         except Exception:
             return False
 
+    def _pace_uploaded_playback(self, target_fps: float) -> None:
+        if target_fps <= 0.5 or not self.realtime_playback:
+            return
+        now = time.monotonic()
+        if self._playback_anchor_mono is None:
+            self._playback_anchor_mono = now
+            self._playback_anchor_frames = 0
+            return
+        self._playback_anchor_frames += 1
+        target_ts = self._playback_anchor_mono + (float(self._playback_anchor_frames) / target_fps)
+        remaining = target_ts - now
+        if remaining > 0.0:
+            time.sleep(min(remaining, 0.25))
+        elif remaining < -0.5:
+            # Re-anchor after pause/lag instead of fast-forwarding uncontrollably
+            self._playback_anchor_mono = time.monotonic()
+            self._playback_anchor_frames = 0
+
     def run(self) -> int:
-        """Run the surveillance loop with maximized/fullscreen OpenCV window or headless mode."""
+        """Run decoupled capture, bounded buffer, async AI (<=20 FPS), and smooth OpenCV playback."""
         self.setup()
         is_live = self.camera.spec.is_live
-        if is_live:
-            self._start_live_reader()
+        async_ai = is_live or self.realtime_playback
+        self._start_pipeline_threads(async_ai=async_ai)
 
         if not self.headless:
             self.window.open()
+
+        target_playback_fps = self.camera.source_fps if self.camera.source_fps > 0.5 else float(self.settings.max_fps)
 
         try:
             while not self._stop_event.is_set():
                 if self.max_frames is not None and self.frames_processed >= self.max_frames:
                     break
 
+                if self._video_completed:
+                    if self.headless:
+                        break
+                    if self._last_raw_frame is not None:
+                        completed_frame = self._render_latest_state(self._last_raw_frame)
+                        cv2.imshow(self.WINDOW_NAME, self.window.render_frame(completed_frame))
+                        key = self._poll_key(40)
+                        if not self.handle_key(key) or self._window_closed():
+                            break
+                    else:
+                        time.sleep(0.04)
+                    continue
+
                 if self._paused:
-                    if not self.headless and self._last_raw_frame is not None and self._last_decision is not None:
-                        paused_frame = render_surveillance_overlay(
-                            self._last_raw_frame,
-                            self._last_tracks,
-                            self._last_decision,
-                            self._overlay_state(paused=True),
-                        )
+                    if not self.headless and self._last_raw_frame is not None:
+                        paused_frame = self._render_latest_state(self._last_raw_frame)
                         cv2.imshow(self.WINDOW_NAME, self.window.render_frame(paused_frame))
-                        key = cv2.waitKey(40)
+                        key = self._poll_key(40)
                         if not self.handle_key(key) or self._window_closed():
                             break
                     else:
                         time.sleep(0.05)
                     continue
 
-                if is_live and self._buffer is not None:
-                    item = self._buffer.pop_latest(timeout=0.1)
-                    if item is None:
-                        if not self.headless:
-                            key = cv2.waitKey(10)
-                            if not self.handle_key(key) or self._window_closed():
-                                break
+                assert self._display_buffer is not None
+                item = (
+                    self._display_buffer.pop_latest(timeout=0.05)
+                    if is_live
+                    else self._display_buffer.pop(timeout=0.05)
+                )
+                if item is None:
+                    if not is_live and self._capture_eof.is_set() and len(self._display_buffer) == 0:
+                        # Allow async AI worker a moment to finish in-flight frame / max_frames on short clips
+                        if async_ai and self._ai_buffer is not None:
+                            deadline = time.monotonic() + (0.6 if (self.headless and self.max_frames) else 0.15)
+                            while time.monotonic() < deadline and not self._stop_event.is_set():
+                                if self.max_frames is not None and self.frames_processed >= self.max_frames:
+                                    break
+                                if len(self._ai_buffer) == 0 and self.max_frames is None:
+                                    break
+                                time.sleep(0.02)
+                        if self.headless or (self.max_frames is not None and self.frames_processed >= self.max_frames):
+                            logger.info("End of video stream reached (%d frames processed)", self.frames_processed)
+                            break
+                        self._video_completed = True
+                        logger.info("Video playback completed (frames_processed=%d)", self.frames_processed)
                         continue
-                    _, frame = item
-                else:
-                    ok, frame = self._read_uploaded_frame()
-                    if not ok or frame is None:
-                        logger.info("End of video stream reached (%d frames processed)", self.frames_processed)
-                        break
+                    if not self.headless:
+                        key = self._poll_key(10)
+                        if not self.handle_key(key) or self._window_closed():
+                            break
+                    continue
 
-                tick = self.limiter.pace()
-                self.fps_meter.tick(tick)
-                rendered, tracks, decision = self.process_frame(frame)
-                self._last_raw_frame = frame
-                self._last_tracks = tracks
-                self._last_decision = decision
-                self._last_rendered_frame = rendered
+                _, payload = item
+                frame_idx, captured_at, frame = payload
+
+                if async_ai:
+                    if not is_live:
+                        self._pace_uploaded_playback(target_playback_fps)
+                        if self._ai_buffer is not None:
+                            self._ai_buffer.push((frame_idx, time.monotonic(), frame), timestamp=captured_at)
+                    else:
+                        self.delay_meter.add((time.monotonic() - captured_at) * 1000.0)
+                    self.playback_fps_meter.tick()
+                    rendered = self._render_latest_state(frame)
+                else:
+                    # Deterministic non-dropping sequential analysis (--fast / scripted scenarios)
+                    tick = self.limiter.pace()
+                    self.fps_meter.tick(tick)
+                    self.playback_fps_meter.tick(tick)
+                    rendered, _, _ = self.process_frame(frame)
 
                 if not self.headless:
                     cv2.imshow(self.WINDOW_NAME, self.window.render_frame(rendered))
-                    key = cv2.waitKey(1)
+                    key = self._poll_key(1)
                     if not self.handle_key(key) or self._window_closed():
                         break
         finally:
@@ -489,32 +743,24 @@ class InferenceEngine:
 
         stats = self.summary()
         logger.info(
-            "Surveillance session ended (frames=%d, dropped=%d, avg_fps=%.2f, incidents=%d)",
+            "Surveillance session ended (frames=%d, dropped=%d, ai_fps=%.2f, playback_fps=%.2f, incidents=%d)",
             stats.frames_processed,
             stats.dropped_frames,
             stats.avg_fps,
+            stats.playback_fps,
             stats.incidents_confirmed,
         )
         return 0
 
-    def _read_uploaded_frame(self) -> tuple[bool, np.ndarray | None]:
-        """Read next frame from uploaded video, skipping frames when source FPS exceeds cap."""
-        ok, frame = self.camera.read()
-        if not ok or frame is None:
-            return False, None
-        src_fps = self.camera.source_fps
-        if self.realtime_playback and src_fps > float(self.settings.max_fps) * 1.25:
-            stride = max(1, int(round(src_fps / float(self.settings.max_fps))))
-            for _ in range(stride - 1):
-                ok_next, next_frame = self.camera.read()
-                if not ok_next or next_frame is None:
-                    break
-                frame = next_frame
-                self.frames_skipped += 1
-        return True, frame
-
     def summary(self) -> SurveillanceSummary:
-        dropped = self._buffer.dropped_frames if self._buffer is not None else 0
+        dropped = 0
+        q_size = 0
+        if self._ai_buffer is not None:
+            dropped += self._ai_buffer.dropped_frames
+            q_size += len(self._ai_buffer)
+        if self._display_buffer is not None:
+            dropped += self._display_buffer.dropped_frames
+            q_size += len(self._display_buffer)
         last_id = self.incident_manager.history[-1].incident_id if self.incident_manager.history else self.active_incident_id
         return SurveillanceSummary(
             frames_processed=self.frames_processed,
@@ -524,4 +770,7 @@ class InferenceEngine:
             avg_latency_ms=round(self.latency_meter.avg_ms, 2),
             incidents_confirmed=self.incidents_confirmed,
             last_incident_id=last_id,
+            playback_fps=round(self.playback_fps_meter.fps, 2),
+            avg_delay_ms=round(self.delay_meter.avg_ms, 2),
+            queue_size=q_size,
         )
