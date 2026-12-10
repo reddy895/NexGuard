@@ -133,7 +133,12 @@ class InferenceEngine:
                 if self._paused:
                     time.sleep(0.03)
                     continue
-                ok, frame = self.camera.read()
+                try:
+                    ok, frame = self.camera.read()
+                except Exception as exc:
+                    logger.warning("Live capture read error: %s", exc)
+                    time.sleep(min(self.settings.reconnect_seconds, 2.0))
+                    continue
                 if not ok or frame is None:
                     time.sleep(0.02)
                     continue

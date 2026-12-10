@@ -198,8 +198,13 @@ class VideoSource:
         if self._cap is None:
             self.open()
 
-        ok, frame = self._cap.read()
-        if ok and frame is not None and frame.size > 0:
+        try:
+            ok, frame = self._cap.read()
+        except Exception as exc:
+            logger.warning("Capture read error on %s: %s", redact_secrets(self.spec.display_name), exc)
+            ok, frame = False, None
+
+        if ok and frame is not None and frame.size > 0 and frame.ndim == 3:
             self.frames_read += 1
             return True, self._resize_if_needed(frame)
 
