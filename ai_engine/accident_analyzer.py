@@ -11,11 +11,10 @@ from typing import Any
 import cv2
 import numpy as np
 import torch
-from PIL import Image
 
 from ai_engine.config import resolve_device
 from ai_engine.tracker import KinematicAssessment
-from training.spatial_dataset import build_transforms
+from training.spatial_dataset import IMAGENET_MEAN, IMAGENET_STD
 from training.spatial_model import SpatialAccidentNet, load_spatial_checkpoint
 from training.temporal_model import TemporalAccidentGRU, load_temporal_checkpoint
 
@@ -64,7 +63,9 @@ class AccidentAnalyzer:
 
         self._spatial: SpatialAccidentNet | None = spatial_model
         self._temporal: TemporalAccidentGRU | None = temporal_model
-        self._transform = build_transforms(image_size=224, train=False)
+        self._image_size = 224
+        self._mean = torch.tensor(IMAGENET_MEAN, dtype=torch.float32, device=self.device).view(1, 3, 1, 1)
+        self._std = torch.tensor(IMAGENET_STD, dtype=torch.float32, device=self.device).view(1, 3, 1, 1)
         self._embedding_window: deque[torch.Tensor] = deque(maxlen=temporal_window)
 
         self._consecutive_hits = 0
@@ -83,8 +84,7 @@ class AccidentAnalyzer:
                 )
             model, ckpt = load_spatial_checkpoint(self.spatial_path, device=self.device)
             self._spatial = model
-            img_size = int(ckpt.get("meta", {}).get("image_size", 224))
-            self._transform = build_transforms(image_size=img_size, train=False)
+            self._image_size = int(ckpt.get("meta", {}).get("image_size", 224))
 
         if self._temporal is None:
             if not self.temporal_path.exists():
@@ -104,14 +104,16 @@ class AccidentAnalyzer:
         self._consecutive_hits = 0
         self._confirmed = False
 
-    @torch.no_grad()
+    @torch.inference_mode()
     def _infer_models(self, frame_bgr: np.ndarray) -> tuple[float, float]:
         if not self.is_loaded:
             self.load()
         assert self._spatial is not None and self._temporal is not None
 
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        tensor = self._transform(Image.fromarray(rgb)).unsqueeze(0).to(self.device)
+        resized = cv2.resize(frame_bgr, (self._image_size, self._image_size), interpolation=cv2.INTER_LINEAR)
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+        tensor = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).to(device=self.device, dtype=torch.float32).div_(255.0)
+        tensor = (tensor - self._mean).div_(self._std)
 
         emb = self._spatial.extract_features(tensor)  # [1, 576]
         sp_logits = self._spatial.head(emb)
