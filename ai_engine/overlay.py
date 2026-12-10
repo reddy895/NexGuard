@@ -28,6 +28,13 @@ class OverlayState:
     paused: bool = False
     fullscreen: bool = False
     snapshot_notice: str | None = None
+    playback_fps: float = 0.0
+    frame_delay_ms: float = 0.0
+    dropped_frames: int = 0
+    queue_size: int = 0
+    is_video_upload: bool = False
+    video_completed: bool = False
+    progress_text: str = ""
 
 
 def _draw_accident_vehicle(canvas: np.ndarray, tr: TrackState, inc: ManagedIncident) -> None:
@@ -142,7 +149,7 @@ def render_surveillance_overlay(
     for tr, inc in involved_tracks:
         _draw_accident_vehicle(canvas, tr, inc)
 
-    # 4. Minimal translucent HUD card (top-left)
+    # 4. Minimal translucent HUD card (top-left, ROI blend to avoid full-frame copy)
     lc = state.lifecycle_state
     is_alert = lc in {
         IncidentLifecycleState.ACCIDENT_CONFIRMED,
@@ -152,32 +159,57 @@ def render_surveillance_overlay(
     }
     cam_status = "PAUSED" if state.paused else "ACTIVE"
     wa_ok = "CONNECTED" in state.whatsapp_status or "TEST MODE" in state.whatsapp_status
-    wa_color = (80, 240, 140) if wa_ok else ((0, 200, 255) if state.whatsapp_status in {"AUTHENTICATED", "INITIALIZING", "QR_REQUIRED"} else (0, 90, 255))
+    wa_color = (
+        (80, 240, 140)
+        if wa_ok
+        else (
+            (0, 200, 255)
+            if state.whatsapp_status in {"AUTHENTICATED", "INITIALIZING", "QR_REQUIRED"}
+            else (0, 90, 255)
+        )
+    )
 
     inc_label = state.primary_incident.incident_id if state.primary_incident is not None else "NONE"
+    acc_status_label = "CONFIRMED" if (is_alert or involved_tracks) else ("SUSPECTED" if suspected_tracks else "NORMAL")
+    playback_val = state.playback_fps if state.playback_fps > 0.0 else state.source_fps
+
+    if state.is_video_upload:
+        v_status = "COMPLETED" if state.video_completed else ("PAUSED" if state.paused else "PLAYING")
+        pos_suffix = f" ({state.progress_text})" if state.progress_text else ""
+        header_line = f"CAMERA: VIDEO-UPLOAD ({state.camera_id}) | VIDEO STATUS: {v_status}{pos_suffix}"
+    else:
+        header_line = f"CAMERA: {state.camera_id} ({cam_status}) | {state.camera_location}"
+
     lines: list[tuple[str, tuple[int, int, int]]] = [
-        (f"CAMERA: {state.camera_id} ({cam_status}) | {state.camera_location}", (235, 235, 235)),
-        (f"WHATSAPP: {state.whatsapp_status}", wa_color),
+        (header_line, (235, 235, 235)),
         (
-            f"VEHICLES: {len(tracks)} | NORMAL: {len(normal_tracks)} | SUSPECTED: {len(suspected_tracks)} | CONFIRMED: {len(involved_tracks)}",
+            f"ACCIDENT STATUS: {acc_status_label} | INCIDENT: {inc_label} | DISPATCH: {state.dispatch_status}",
+            (0, 110, 255) if is_alert else ((0, 200, 255) if suspected_tracks else (180, 220, 200)),
+        ),
+        (
+            f"TRACKED VEHICLES: {len(tracks)} | NORMAL: {len(normal_tracks)} | SUSPECTED: {len(suspected_tracks)} | CONFIRMED: {len(involved_tracks)}",
             (225, 230, 235),
         ),
         (
-            f"INCIDENT: {inc_label} | STATE: {lc.value} | DISPATCH: {state.dispatch_status}",
-            (0, 110, 255) if is_alert else ((0, 200, 255) if suspected_tracks else (180, 220, 200)),
+            f"AI FPS: {state.processing_fps:.1f} | PLAYBACK FPS: {playback_val:.1f} | WHATSAPP: {state.whatsapp_status}",
+            wa_color if wa_ok or state.whatsapp_status else (215, 220, 225),
         ),
-        (f"FPS: {state.processing_fps:.1f} | LATENCY: {state.avg_latency_ms:.1f}ms", (215, 220, 225)),
+        (
+            f"LATENCY: {state.avg_latency_ms:.1f}ms | DELAY: {state.frame_delay_ms:.1f}ms | DROPPED: {state.dropped_frames} | Q: {state.queue_size}",
+            (205, 210, 220),
+        ),
     ]
 
-    panel_w = min(w - 20, 620)
+    panel_w = min(w - 20, 740)
     panel_h = 16 + len(lines) * 22
-    overlay_bg = canvas.copy()
-    cv2.rectangle(overlay_bg, (10, 10), (10 + panel_w, 10 + panel_h), (16, 20, 26), -1)
-    cv2.addWeighted(overlay_bg, 0.72, canvas, 0.28, 0, canvas)
-    cv2.rectangle(canvas, (10, 10), (10 + panel_w, 10 + panel_h), (0, 0, 255) if is_alert else (70, 90, 110), 2)
+    if panel_w > 40 and panel_h > 20 and (10 + panel_h) <= h and (10 + panel_w) <= w:
+        roi = canvas[10 : 10 + panel_h, 10 : 10 + panel_w]
+        bg_patch = np.full_like(roi, (16, 20, 26))
+        cv2.addWeighted(bg_patch, 0.72, roi, 0.28, 0, dst=roi)
+        cv2.rectangle(canvas, (10, 10), (10 + panel_w, 10 + panel_h), (0, 0, 255) if is_alert else (70, 90, 110), 2)
 
     for idx, (text, clr) in enumerate(lines):
-        cv2.putText(canvas, text, (20, 30 + idx * 22), cv2.FONT_HERSHEY_SIMPLEX, 0.48, clr, 1, cv2.LINE_AA)
+        cv2.putText(canvas, text, (20, 30 + idx * 22), cv2.FONT_HERSHEY_SIMPLEX, 0.46, clr, 1, cv2.LINE_AA)
 
     if state.snapshot_notice:
         cv2.putText(
@@ -191,14 +223,28 @@ def render_surveillance_overlay(
             cv2.LINE_AA,
         )
 
+    if state.video_completed:
+        banner = "VIDEO COMPLETED - Press [R] Replay  [N] New Video  [Q] Quit"
+        (bw, bh), _ = cv2.getTextSize(banner, cv2.FONT_HERSHEY_SIMPLEX, 0.72, 2)
+        bx = max(12, (w - bw) // 2 - 16)
+        by = max(panel_h + 50, h // 2 - 26)
+        cv2.rectangle(canvas, (bx, by), (min(w - 12, bx + bw + 32), min(h - 36, by + bh + 28)), (18, 24, 34), -1)
+        cv2.rectangle(canvas, (bx, by), (min(w - 12, bx + bw + 32), min(h - 36, by + bh + 28)), (80, 240, 140), 2)
+        cv2.putText(canvas, banner, (bx + 16, min(h - 42, by + bh + 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (240, 245, 250), 2, cv2.LINE_AA)
+
     fs_label = "Windowed" if state.fullscreen else "Fullscreen"
     cv2.rectangle(canvas, (0, h - 30), (w, h), (15, 18, 24), -1)
+    controls_text = (
+        f"[SPACE/P] Pause   [F] {fs_label}   [<-/->] Seek   [S] Snapshot   [R] Reset   [Q] Quit"
+        if state.is_video_upload
+        else f"[SPACE/P] Pause   [F] {fs_label}   [S] Snapshot   [R] Reset   [Q] Quit"
+    )
     cv2.putText(
         canvas,
-        f"[F] {fs_label}   [P] Pause   [S] Snapshot   [R] Reset   [Q] Quit",
+        controls_text,
         (14, max(20, h - 10)),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.48,
+        0.46,
         (210, 215, 225),
         1,
         cv2.LINE_AA,

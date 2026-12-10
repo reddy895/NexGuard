@@ -119,13 +119,32 @@ class WindowController:
             return
         try:
             if self.fullscreen:
+                cv2.resizeWindow(self.window_name, self.screen_w, self.screen_h)
+                cv2.moveWindow(self.window_name, 0, 0)
                 cv2.setWindowProperty(self.window_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+                if shutil.which("wmctrl") and os.environ.get("DISPLAY"):
+                    subprocess.Popen(
+                        ["wmctrl", "-r", self.window_name, "-b", "add,fullscreen"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
             else:
+                if shutil.which("wmctrl") and os.environ.get("DISPLAY"):
+                    subprocess.Popen(
+                        ["wmctrl", "-r", self.window_name, "-b", "remove,fullscreen"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
                 cv2.setWindowProperty(self.window_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
                 cv2.resizeWindow(self.window_name, self.normal_w, self.normal_h)
                 cv2.moveWindow(self.window_name, 0, 0)
         except Exception:
             pass
+
+    def set_fullscreen(self, enabled: bool) -> bool:
+        self.fullscreen = bool(enabled)
+        self._apply_mode()
+        return self.fullscreen
 
     def toggle_fullscreen(self) -> bool:
         self.fullscreen = not self.fullscreen
