@@ -104,15 +104,16 @@ def test_single_frame_spike_does_not_confirm_or_dispatch(tmp_path: Path) -> None
 def test_persistent_red_highlight_disappear_reappear_and_exit_lifecycle(tmp_path: Path) -> None:
     vid = tmp_path / "persist.mp4"
     # Frames:
-    # 0-3: vehicle 1 moves into vehicle 2 (collision cue) + distant truck 3
-    # 4-5: analyzer drops confidence to 0.05, vehicles still present -> MUST remain RED
-    # 6-8: involved vehicle 1 temporarily disappears (3 missed frames) -> retained
-    # 9-10: vehicle 1 reappears -> recovers original track ID, still RED!
-    # 11-18: both involved vehicles exit camera frame (beyond max_age=5) -> INCIDENT_CLEARED!
+    # 0-4: vehicle 1 drives into vehicle 2 (impact at frame 2..4) + distant truck 3
+    # 5-6: analyzer drops confidence to 0.05, vehicles still present -> MUST remain RED
+    # 7-9: involved vehicle 1 temporarily disappears (3 missed frames) -> retained
+    # 10-11: vehicle 1 reappears -> recovers original track ID, still RED!
+    # 12-19: both involved vehicles exit camera frame (beyond max_age=5) -> INCIDENT_CLEARED!
     c1_seq = [
-        Detection((140, 250, 220, 320), 0.92, 2, "car"),
-        Detection((175, 250, 255, 320), 0.92, 2, "car"),
+        Detection((110, 250, 190, 320), 0.92, 2, "car"),
+        Detection((155, 250, 235, 320), 0.92, 2, "car"),
         Detection((200, 250, 280, 320), 0.92, 2, "car"),
+        Detection((202, 250, 282, 320), 0.92, 2, "car"),
         Detection((202, 250, 282, 320), 0.92, 2, "car"),
         Detection((202, 250, 282, 320), 0.92, 2, "car"),
         Detection((202, 250, 282, 320), 0.92, 2, "car"),
@@ -120,13 +121,13 @@ def test_persistent_red_highlight_disappear_reappear_and_exit_lifecycle(tmp_path
     c2 = Detection((240, 255, 320, 325), 0.90, 2, "car")
     far = Detection((520, 60, 600, 120), 0.90, 7, "truck")
     dets = (
-        [[c1_seq[i], c2, far] for i in range(6)]
+        [[c1_seq[i], c2, far] for i in range(7)]
         + [[c2, far]] * 3  # c1 disappears temporarily
         + [[c1_seq[-1], c2, far]] * 2  # c1 reappears
         + [[far]] * 8  # both involved exit frame
     )
     _make_video(vid, len(dets))
-    probs = [0.92, 0.92, 0.92, 0.92, 0.05, 0.05] + [0.05] * 13
+    probs = [0.92, 0.92, 0.92, 0.92, 0.92, 0.92, 0.05] + [0.05] * 13
 
     net = VehicleDamageNet(pretrained=False)
     dmg_ckpt = save_damage_checkpoint(tmp_path / "vehicle_damage.pt", net)
@@ -150,13 +151,13 @@ def test_persistent_red_highlight_disappear_reappear_and_exit_lifecycle(tmp_path
         ok, frame = engine.camera.read()
         assert ok and frame is not None
         rendered, tracks, _ = engine.process_frame(frame)
-        if f_idx == 4:
+        if f_idx == 6:
             # Even after analyzer prob dropped to 0.05, incident persists & excludes distant truck (id=3)
             inv_map = engine.incident_manager.active_involved_track_map()
             assert {1, 2}.issubset(set(inv_map.keys()))
             assert 3 not in inv_map
             active_counts_after_drop.append(len(inv_map))
-        if f_idx == 9:
+        if f_idx == 10:
             # Vehicle 1 reappeared and recovered track ID 1
             assert any(t.track_id == 1 for t in tracks)
             assert 1 in engine.incident_manager.active_involved_track_map()
@@ -171,11 +172,21 @@ def test_persistent_red_highlight_disappear_reappear_and_exit_lifecycle(tmp_path
 
 def test_multiple_accidents_in_one_video(tmp_path: Path) -> None:
     vid = tmp_path / "two_crashes.mp4"
-    pair1 = [Detection((100, 200, 180, 260), 0.9, 2, "car"), Detection((140, 205, 220, 265), 0.9, 2, "car")]
-    pair2 = [Detection((400, 200, 480, 260), 0.9, 2, "car"), Detection((440, 205, 520, 265), 0.9, 7, "truck")]
-    dets = [pair1] * 4 + [[]] * 6 + [pair2] * 4
+    # Collision 1 on left side (x=60..190)
+    c1_xs = [60, 100, 140, 142, 142, 142]
+    pair1_seq = [
+        [Detection((x, 200, x + 70, 260), 0.9, 2, "car"), Detection((175, 205, 245, 265), 0.9, 2, "car")]
+        for x in c1_xs
+    ]
+    # Collision 2 on far right side (x=420..560)
+    c2_xs = [420, 460, 500, 502, 502, 502]
+    pair2_seq = [
+        [Detection((x, 200, x + 70, 260), 0.9, 2, "car"), Detection((535, 205, 605, 265), 0.9, 7, "truck")]
+        for x in c2_xs
+    ]
+    dets = pair1_seq + [[]] * 6 + pair2_seq
     _make_video(vid, len(dets))
-    probs = [0.92, 0.92, 0.92, 0.92] + [0.05] * 6 + [0.93, 0.93, 0.93, 0.93]
+    probs = [0.92] * 6 + [0.05] * 6 + [0.93] * 6
 
     events: list[dict[str, object]] = []
     engine = InferenceEngine(
@@ -236,8 +247,12 @@ def test_whatsapp_disconnect_during_dispatch_recovers_on_reconnect(tmp_path: Pat
     bridge = AlertBridge(settings)
 
     vid = tmp_path / "disconnect_crash.mp4"
-    dets = [[Detection((100, 200, 180, 260), 0.9, 2, "car"), Detection((140, 205, 220, 265), 0.9, 2, "car")]] * 5
-    _make_video(vid, 5)
+    xs = [60, 100, 140, 142, 142, 142]
+    dets = [
+        [Detection((x, 200, x + 70, 260), 0.9, 2, "car"), Detection((175, 205, 245, 265), 0.9, 2, "car")]
+        for x in xs
+    ]
+    _make_video(vid, 6)
 
     engine = InferenceEngine(
         settings=settings,
@@ -245,7 +260,7 @@ def test_whatsapp_disconnect_during_dispatch_recovers_on_reconnect(tmp_path: Pat
         headless=True,
         realtime_playback=False,
         detector=_ScriptedDetector(dets),
-        analyzer=_ScriptedAnalyzer([0.92] * 5, confirm_frames=3),
+        analyzer=_ScriptedAnalyzer([0.92] * 6, confirm_frames=3),
         alert_bridge=bridge,
     )
     assert engine.run() == 0
@@ -283,3 +298,64 @@ def test_whatsapp_disconnect_during_dispatch_recovers_on_reconnect(tmp_path: Pat
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+
+
+def test_visual_spike_without_collision_amber_suspected_never_confirmed(tmp_path: Path) -> None:
+    vid = tmp_path / "passing_normal.mp4"
+    # Two cars smoothly passing each other in opposite lanes without impact
+    dets = [
+        [
+            Detection((100 + i * 20, 180, 180 + i * 20, 240), 0.9, 2, "car"),
+            Detection((500 - i * 20, 260, 580 - i * 20, 320), 0.9, 2, "car"),
+        ]
+        for i in range(8)
+    ]
+    _make_video(vid, len(dets))
+    # Even if visual classifier spikes to 0.92, zero collision cue -> NEVER confirmed!
+    engine = InferenceEngine(
+        settings=_make_settings(tmp_path),
+        source=str(vid),
+        headless=True,
+        realtime_playback=False,
+        detector=_ScriptedDetector(dets),
+        analyzer=_ScriptedAnalyzer([0.92] * len(dets), confirm_frames=3),
+    )
+    assert engine.run() == 0
+    assert engine.incidents_confirmed == 0
+
+
+def test_traffic_light_stop_and_lane_change_never_confirm(tmp_path: Path) -> None:
+    vid = tmp_path / "traffic_light.mp4"
+    # Car 1 slows smoothly to a stop at a traffic light; Car 2 changes lanes cleanly
+    dets = [
+        [
+            Detection((100 + min(i * 12, 48), 200, 180 + min(i * 12, 48), 260), 0.9, 2, "car"),
+            Detection((320 + i * 15, 300 + i * 6, 400 + i * 15, 360 + i * 6), 0.9, 2, "car"),
+        ]
+        for i in range(8)
+    ]
+    _make_video(vid, len(dets))
+    engine = InferenceEngine(
+        settings=_make_settings(tmp_path),
+        source=str(vid),
+        headless=True,
+        realtime_playback=False,
+        detector=_ScriptedDetector(dets),
+        analyzer=_ScriptedAnalyzer([0.85] * len(dets), confirm_frames=3),
+    )
+    assert engine.run() == 0
+    assert engine.incidents_confirmed == 0
+
+
+def test_spatial_dedup_prevents_burst_duplicate_incidents(tmp_path: Path) -> None:
+    from ai_engine.incident_manager import IncidentManager
+
+    mgr = IncidentManager(incident_cooldown_seconds=30.0, spatial_merge_radius=0.25)
+    inc1, is_new1 = mgr.register_confirmation([4, 5], confidence=0.80, centroid=(0.45, 0.55), now=10.0)
+    assert is_new1 is True
+    # Track IDs flicker to [6, 14] at the same collision location 0.15s later -> merged into NG-00001!
+    inc2, is_new2 = mgr.register_confirmation([6, 14], confidence=0.84, centroid=(0.48, 0.56), now=10.15)
+    assert is_new2 is False
+    assert inc2.incident_id == inc1.incident_id
+    assert len(mgr.history) == 1
+
