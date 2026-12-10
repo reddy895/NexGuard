@@ -36,6 +36,7 @@ class AccidentDecision:
     confirmed_now: bool  # True only on the frame an incident transitions to CONFIRMED (respecting cooldown)
     consecutive_hits: int
     involved_track_ids: tuple[int, ...]
+    suspected_track_ids: tuple[int, ...] = ()
 
 
 class AccidentAnalyzer:
@@ -71,6 +72,8 @@ class AccidentAnalyzer:
         self._consecutive_hits = 0
         self._confirmed = False
         self._last_alert_at: float | None = None
+        self._recent_kinematic_peak = 0.0
+        self._recent_involved_tracks: tuple[int, ...] = ()
 
     @property
     def is_loaded(self) -> bool:
@@ -103,6 +106,8 @@ class AccidentAnalyzer:
         self._embedding_window.clear()
         self._consecutive_hits = 0
         self._confirmed = False
+        self._recent_kinematic_peak = 0.0
+        self._recent_involved_tracks = ()
 
     @torch.inference_mode()
     def _infer_models(self, frame_bgr: np.ndarray) -> tuple[float, float]:
@@ -142,29 +147,40 @@ class AccidentAnalyzer:
         sp_prob, tm_prob = self._infer_models(frame_bgr)
         kin_score = float(kinematics.collision_score)
 
-        # Blend spatial, temporal, and kinematic evidence
         if len(self._embedding_window) >= max(4, self.temporal_window // 2):
             visual_prob = 0.40 * sp_prob + 0.60 * tm_prob
         else:
             visual_prob = 0.70 * sp_prob + 0.30 * tm_prob
 
-        combined = min(1.0, 0.75 * visual_prob + 0.25 * kin_score)
+        # Track recent physical collision peak over the temporal confirmation horizon
+        if kin_score >= 0.30:
+            self._recent_kinematic_peak = max(kin_score, self._recent_kinematic_peak * 0.90)
+            if kinematics.involved_track_ids:
+                self._recent_involved_tracks = kinematics.involved_track_ids
+        else:
+            self._recent_kinematic_peak *= 0.85
+            if self._recent_kinematic_peak < 0.15:
+                self._recent_involved_tracks = ()
+
+        effective_kin = max(kin_score, self._recent_kinematic_peak)
+        combined = min(1.0, 0.58 * visual_prob + 0.42 * effective_kin)
 
         # False-positive suppression:
-        # 1. If zero vehicles are detected, suppress weak visual guesses.
         if vehicle_count == 0:
-            combined *= 0.45
-        # 2. Sudden braking or congestion WITHOUT collision interaction should not trigger alerts
-        #    unless visual+temporal crash confidence is overwhelmingly high.
-        elif kinematics.motion_state in {"SUDDEN_BRAKING", "CONGESTION_OR_STOP"} and kin_score < 0.25:
-            combined *= 0.72
+            combined *= 0.35
+        elif kinematics.motion_state in {"SUDDEN_BRAKING", "CONGESTION_OR_STOP"} and effective_kin < 0.25:
+            combined *= 0.68
 
-        # 3. Genuine collision cue boosts slightly when visual evidence also supports anomaly
         if kinematics.motion_state == "COLLISION_CUE" and visual_prob >= 0.45:
-            combined = min(1.0, max(combined, 0.60 * visual_prob + 0.40 * kin_score))
+            combined = min(1.0, max(combined, 0.55 * visual_prob + 0.45 * effective_kin))
 
-        # Multi-frame persistence verification
-        if combined >= self.threshold and vehicle_count > 0:
+        # Mandatory multi-signal gate: never confirm an accident from visual score alone without physical interaction
+        has_physical_collision = effective_kin >= 0.30 or (
+            kinematics.has_post_impact_anomaly and effective_kin >= 0.22
+        )
+        candidate_hit = (combined >= self.threshold) and (vehicle_count > 0) and has_physical_collision
+
+        if candidate_hit:
             self._consecutive_hits += 1
         else:
             self._consecutive_hits = max(0, self._consecutive_hits - 1)
@@ -173,7 +189,10 @@ class AccidentAnalyzer:
 
         ts = time.monotonic() if now is None else now
         confirmed_now = False
-        if self._consecutive_hits >= self.confirm_frames and combined >= self.threshold and vehicle_count > 0:
+        active_involved = kinematics.involved_track_ids or self._recent_involved_tracks
+        suspected_ids = kinematics.suspected_track_ids or active_involved
+
+        if self._consecutive_hits >= self.confirm_frames and candidate_hit:
             if not self._confirmed:
                 cooldown_ok = (
                     self._last_alert_at is None or (ts - self._last_alert_at) >= self.cooldown_seconds
@@ -183,7 +202,10 @@ class AccidentAnalyzer:
                     confirmed_now = True
                     self._last_alert_at = ts
             status = "CONFIRMED"
-        elif self._consecutive_hits >= 1 or (combined >= self.threshold * 0.85 and vehicle_count > 0):
+        elif (
+            self._consecutive_hits >= 1
+            or (vehicle_count > 0 and (effective_kin >= 0.30 or visual_prob >= self.threshold * 1.15))
+        ):
             status = "SUSPECTED"
         else:
             status = "NONE"
@@ -191,12 +213,13 @@ class AccidentAnalyzer:
         return AccidentDecision(
             spatial_prob=round(sp_prob, 4),
             temporal_prob=round(tm_prob, 4),
-            kinematic_score=round(kin_score, 4),
+            kinematic_score=round(effective_kin, 4),
             combined_confidence=round(combined, 4),
             motion_state=kinematics.motion_state,
             accident_status=status,
             confirmed_now=confirmed_now,
             consecutive_hits=self._consecutive_hits,
-            involved_track_ids=kinematics.involved_track_ids,
+            involved_track_ids=active_involved if status == "CONFIRMED" else (),
+            suspected_track_ids=suspected_ids if status == "SUSPECTED" else (),
         )
 

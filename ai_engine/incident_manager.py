@@ -1,11 +1,12 @@
-"""Dedicated persistent accident incident state manager."""
+"""Dedicated persistent accident incident state manager with spatial & cooldown deduplication."""
 
 from __future__ import annotations
 
+import math
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
 
 
 class IncidentLifecycleState(str, Enum):
@@ -32,6 +33,8 @@ class ManagedIncident:
     state: IncidentLifecycleState = IncidentLifecycleState.ACCIDENT_CONFIRMED
     alert_dispatched: bool = False
     alert_pending: bool = True
+    centroid: tuple[float, float] | None = None
+    created_at_mono: float = field(default_factory=time.monotonic)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
     cleared_at: str | None = None
     snapshot_path: str | None = None
@@ -42,10 +45,19 @@ class ManagedIncident:
 
 
 class IncidentManager:
-    """Manages persistent multi-frame incident state independently of transient YOLO drops."""
+    """Manages persistent multi-frame incident state and eliminates duplicate incident IDs."""
 
-    def __init__(self, exit_grace_frames: int = 2) -> None:
+    def __init__(
+        self,
+        exit_grace_frames: int = 2,
+        incident_cooldown_seconds: float = 30.0,
+        spatial_merge_radius: float = 0.25,
+        min_camera_burst_seconds: float = 8.0,
+    ) -> None:
         self.exit_grace_frames = max(0, exit_grace_frames)
+        self.incident_cooldown_seconds = max(0.0, incident_cooldown_seconds)
+        self.spatial_merge_radius = max(0.0, spatial_merge_radius)
+        self.min_camera_burst_seconds = max(0.0, min_camera_burst_seconds)
         self._active: dict[str, ManagedIncident] = {}
         self._history: list[ManagedIncident] = []
         self._next_seq = 1
@@ -75,13 +87,10 @@ class IncidentManager:
         if not self._active:
             if self._potential_active:
                 return IncidentLifecycleState.POTENTIAL_ACCIDENT
-            if self._history:
-                last = self._history[-1]
-                if last.state == IncidentLifecycleState.INCIDENT_CLEARED:
-                    return IncidentLifecycleState.INCIDENT_CLEARED
+            if self._history and self._history[-1].state == IncidentLifecycleState.INCIDENT_CLEARED:
+                return IncidentLifecycleState.INCIDENT_CLEARED
             return IncidentLifecycleState.NORMAL
 
-        # Prefer showing ALERT_PENDING / ACCIDENT_CONFIRMED / VEHICLE_DAMAGE_TRACKING / ALERT_DISPATCHED
         states = [inc.state for inc in self._active.values()]
         for priority in (
             IncidentLifecycleState.ACCIDENT_CONFIRMED,
@@ -109,11 +118,35 @@ class IncidentManager:
     def set_potential(self, active: bool) -> None:
         self._potential_active = bool(active)
 
-    def find_matching_active_incident(self, candidate_tracks: set[int]) -> ManagedIncident | None:
-        if not candidate_tracks:
-            return None
+    @staticmethod
+    def _dist(a: tuple[float, float] | None, b: tuple[float, float] | None) -> float:
+        if a is None or b is None:
+            return float("inf")
+        return math.hypot(a[0] - b[0], a[1] - b[1])
+
+    def find_matching_incident(
+        self,
+        candidate_tracks: set[int],
+        centroid: tuple[float, float] | None,
+        now: float,
+    ) -> ManagedIncident | None:
+        # 1. Check active incidents first (track overlap OR spatial proximity)
         for inc in self._active.values():
-            if inc.involved_track_ids & candidate_tracks:
+            if candidate_tracks and (inc.involved_track_ids & candidate_tracks):
+                return inc
+            if self._dist(centroid, inc.centroid) <= self.spatial_merge_radius:
+                return inc
+            if (now - inc.created_at_mono) < self.min_camera_burst_seconds and self._dist(centroid, inc.centroid) <= 0.35:
+                return inc
+
+        # 2. Check recently cleared incidents inside cooldown window
+        for inc in reversed(self._history):
+            age = now - inc.created_at_mono
+            if age >= self.incident_cooldown_seconds:
+                continue
+            if candidate_tracks and (inc.involved_track_ids & candidate_tracks):
+                return inc
+            if self._dist(centroid, inc.centroid) <= self.spatial_merge_radius:
                 return inc
         return None
 
@@ -124,14 +157,20 @@ class IncidentManager:
         incident_id: str | None = None,
         damage_assessment: str = "UNKNOWN",
         damage_overlay_status: str = "UNDER REVIEW",
+        centroid: tuple[float, float] | None = None,
+        now: float | None = None,
     ) -> tuple[ManagedIncident, bool]:
-        """Create or update a persistent confirmed incident. Returns (incident, is_new_incident)."""
-        track_set = set(int(t) for t in involved_track_ids)
-        existing = self.find_matching_active_incident(track_set)
+        """Create or merge into an existing incident. Returns (incident, is_new_incident)."""
+        ts = time.monotonic() if now is None else now
+        track_set = {int(t) for t in involved_track_ids}
+        existing = self.find_matching_incident(track_set, centroid, ts)
         if existing is not None:
             existing.involved_track_ids.update(track_set)
-            existing.active_track_ids.update(track_set)
+            if existing.incident_id in self._active:
+                existing.active_track_ids.update(track_set)
             existing.confidence = max(existing.confidence, float(confidence))
+            if centroid is not None and existing.centroid is None:
+                existing.centroid = centroid
             if damage_assessment != "UNKNOWN":
                 existing.damage_assessment = damage_assessment
                 existing.damage_overlay_status = damage_overlay_status
@@ -148,6 +187,8 @@ class IncidentManager:
             state=IncidentLifecycleState.ACCIDENT_CONFIRMED,
             alert_pending=True,
             alert_dispatched=False,
+            centroid=centroid,
+            created_at_mono=ts,
         )
         self._active[inc_id] = inc
         self._history.append(inc)
