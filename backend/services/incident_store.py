@@ -1,0 +1,118 @@
+"""Persistent JSON incident store with atomic NG-xxxxx IDs and cooldown dedup."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from backend.schemas.incident import DispatchAttempt, IncidentCreate, IncidentRecord
+
+
+class IncidentStore:
+    """Thread-safe file-backed incident repository under storage/incidents/."""
+
+    def __init__(
+        self,
+        incidents_dir: str | Path = "storage/incidents",
+        counter_path: str | Path = "storage/incident_counter.json",
+        cooldown_seconds: float = 60.0,
+    ) -> None:
+        self.incidents_dir = Path(incidents_dir)
+        self.counter_path = Path(counter_path)
+        self.cooldown_seconds = cooldown_seconds
+        self.incidents_dir.mkdir(parents=True, exist_ok=True)
+        self.counter_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._last_camera_incident: dict[str, tuple[float, str]] = {}
+
+    def _next_incident_id(self) -> str:
+        current = 0
+        if self.counter_path.exists():
+            try:
+                data = json.loads(self.counter_path.read_text(encoding="utf-8"))
+                current = int(data.get("last_id", 0))
+            except Exception:
+                current = 0
+        nxt = current + 1
+        tmp = self.counter_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"last_id": nxt}), encoding="utf-8")
+        tmp.replace(self.counter_path)
+        return f"NG-{nxt:05d}"
+
+    def _write_record(self, record: IncidentRecord) -> None:
+        target = self.incidents_dir / f"{record.incident_id}.json"
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(record.model_dump_json(indent=2), encoding="utf-8")
+        tmp.replace(target)
+
+    def create_or_dedup(self, payload: IncidentCreate, now: float | None = None) -> tuple[IncidentRecord, bool]:
+        """Persist a new incident or return existing active record if inside camera cooldown."""
+        ts = time.monotonic() if now is None else now
+        with self._lock:
+            prev = self._last_camera_incident.get(payload.camera_id)
+            if prev is not None and (ts - prev[0]) < self.cooldown_seconds:
+                existing = self.get(prev[1])
+                if existing is not None:
+                    return existing, False
+
+            inc_id = self._next_incident_id()
+            record = IncidentRecord(
+                **payload.model_dump(),
+                incident_id=inc_id,
+                created_at=datetime.now(timezone.utc).isoformat(),
+                dispatch_status="pending",
+                dispatch_attempts=[],
+            )
+            self._write_record(record)
+            self._last_camera_incident[payload.camera_id] = (ts, inc_id)
+            return record, True
+
+    def record_dispatch_attempt(
+        self,
+        incident_id: str,
+        status: str,
+        detail: str = "",
+        message_id: str | None = None,
+        ack: int | None = None,
+    ) -> IncidentRecord | None:
+        with self._lock:
+            record = self.get(incident_id)
+            if record is None:
+                return None
+            attempt = DispatchAttempt(
+                attempted_at=datetime.now(timezone.utc).isoformat(),
+                status=status,  # type: ignore[arg-type]
+                detail=detail,
+                message_id=message_id,
+                ack=ack,
+            )
+            attempts = list(record.dispatch_attempts) + [attempt]
+            updated = record.model_copy(
+                update={
+                    "dispatch_status": status,
+                    "dispatch_attempts": attempts,
+                }
+            )
+            self._write_record(updated)
+            return updated
+
+    def get(self, incident_id: str) -> IncidentRecord | None:
+        path = self.incidents_dir / f"{incident_id}.json"
+        if not path.exists():
+            return None
+        return IncidentRecord.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def list_all(self) -> list[IncidentRecord]:
+        records: list[IncidentRecord] = []
+        for path in sorted(self.incidents_dir.glob("NG-*.json")):
+            try:
+                records.append(IncidentRecord.model_validate_json(path.read_text(encoding="utf-8")))
+            except Exception:
+                continue
+        return records
+
+    def list_pending_or_failed(self) -> list[IncidentRecord]:
+        return [r for r in self.list_all() if r.dispatch_status in {"pending", "failed"}]
