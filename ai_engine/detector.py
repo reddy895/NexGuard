@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,8 @@ from typing import Any
 import numpy as np
 
 from ai_engine.config import resolve_device
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CLASS_NAMES: dict[int, str] = {
     2: "car",
@@ -102,21 +105,47 @@ class VehicleDetector:
         except Exception as exc:
             raise DetectorUnavailableError(f"Failed to load YOLO weights {self.weights}: {exc}") from exc
 
+    def warmup(self) -> None:
+        """Run a tiny dummy forward pass so the first live frame avoids cold-start latency."""
+        if self._model is None:
+            self.load()
+        try:
+            dummy = np.zeros((256, 256, 3), dtype=np.uint8)
+            self.detect(dummy)
+        except Exception as exc:
+            logger.debug("Detector warmup skipped: %s", exc)
+
     def detect(self, frame: np.ndarray) -> list[Detection]:
         if frame is None or frame.size == 0:
             return []
         if self._model is None:
             self.load()
 
-        results = self._model.predict(
-            source=frame,
-            conf=self.confidence,
-            iou=self.iou,
-            imgsz=self.imgsz,
-            classes=self.classes,
-            device=self.device,
-            verbose=False,
-        )
+        try:
+            results = self._model.predict(
+                source=frame,
+                conf=self.confidence,
+                iou=self.iou,
+                imgsz=self.imgsz,
+                classes=self.classes,
+                device=self.device,
+                verbose=False,
+            )
+        except RuntimeError as exc:
+            if str(self.device).startswith("cuda"):
+                logger.warning("CUDA inference error (%s); falling back to CPU.", exc)
+                self.device = "cpu"
+                results = self._model.predict(
+                    source=frame,
+                    conf=self.confidence,
+                    iou=self.iou,
+                    imgsz=self.imgsz,
+                    classes=self.classes,
+                    device=self.device,
+                    verbose=False,
+                )
+            else:
+                raise
         if not results:
             return []
         res = results[0]

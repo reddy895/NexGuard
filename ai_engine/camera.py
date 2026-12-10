@@ -118,9 +118,14 @@ class VideoSource:
         self._capture_factory = capture_factory or self._default_capture_factory
 
         self._cap: Any = None
+        self._cap_lock = threading.Lock()
         self.source_fps: float = 0.0
         self.total_frames: int = 0
+        self.frame_width: int = 0
+        self.frame_height: int = 0
+        self.duration_seconds: float = 0.0
         self.frames_read: int = 0
+        self.current_frame_index: int = 0
         self.reconnect_count: int = 0
 
     @staticmethod
@@ -152,13 +157,24 @@ class VideoSource:
         self.source_fps = fps if 0.5 <= fps <= 240.0 else 0.0
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         self.total_frames = total if (not self.spec.is_live and total > 0) else 0
+        self.frame_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        self.frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        self.duration_seconds = (
+            float(self.total_frames) / self.source_fps
+            if (self.total_frames > 0 and self.source_fps > 0.0)
+            else 0.0
+        )
+        self.current_frame_index = 0
         self._cap = cap
         logger.info(
-            "Opened %s source %s (source_fps=%.2f, total_frames=%d)",
+            "Opened %s source %s (%dx%d, source_fps=%.2f, total_frames=%d, duration=%.1fs)",
             self.spec.kind.value,
             redact_secrets(self.spec.display_name),
+            self.frame_width,
+            self.frame_height,
             self.source_fps,
             self.total_frames,
+            self.duration_seconds,
         )
 
     def _resize_if_needed(self, frame: np.ndarray) -> np.ndarray:
@@ -198,38 +214,63 @@ class VideoSource:
         if self._cap is None:
             self.open()
 
-        try:
-            ok, frame = self._cap.read()
-        except Exception as exc:
-            logger.warning("Capture read error on %s: %s", redact_secrets(self.spec.display_name), exc)
-            ok, frame = False, None
+        with self._cap_lock:
+            try:
+                ok, frame = self._cap.read()
+            except Exception as exc:
+                logger.warning("Capture read error on %s: %s", redact_secrets(self.spec.display_name), exc)
+                ok, frame = False, None
 
-        if ok and frame is not None and frame.size > 0 and frame.ndim == 3:
-            self.frames_read += 1
-            return True, self._resize_if_needed(frame)
+            if ok and frame is not None and frame.size > 0 and frame.ndim == 3:
+                self.frames_read += 1
+                self.current_frame_index += 1
+                return True, self._resize_if_needed(frame)
 
-        if self.spec.kind == SourceKind.VIDEO_FILE:
-            if self.loop_file and self.frames_read > 0:
-                self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            if self.spec.kind == SourceKind.VIDEO_FILE:
+                if self.loop_file and self.frames_read > 0:
+                    self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    ok2, frame2 = self._cap.read()
+                    if ok2 and frame2 is not None and frame2.size > 0:
+                        self.frames_read += 1
+                        self.current_frame_index = 1
+                        return True, self._resize_if_needed(frame2)
+                return False, None
+
+        if self.reconnect():
+            with self._cap_lock:
                 ok2, frame2 = self._cap.read()
                 if ok2 and frame2 is not None and frame2.size > 0:
                     self.frames_read += 1
+                    self.current_frame_index += 1
                     return True, self._resize_if_needed(frame2)
-            return False, None
-
-        if self.reconnect():
-            ok2, frame2 = self._cap.read()
-            if ok2 and frame2 is not None and frame2.size > 0:
-                self.frames_read += 1
-                return True, self._resize_if_needed(frame2)
         return False, None
 
+    def seek_frame(self, frame_index: int) -> bool:
+        """Seek uploaded video to a specific 0-based frame index."""
+        if self.spec.is_live or self._cap is None:
+            return False
+        with self._cap_lock:
+            target = max(0, int(frame_index))
+            if self.total_frames > 0:
+                target = min(target, max(0, self.total_frames - 1))
+            ok = bool(self._cap.set(cv2.CAP_PROP_POS_FRAMES, float(target)))
+            if ok:
+                self.current_frame_index = target
+            return ok
+
+    def seek_delta_seconds(self, delta_seconds: float) -> bool:
+        """Seek forward/backward by delta_seconds in uploaded video."""
+        fps = self.source_fps if self.source_fps > 0.0 else 25.0
+        target = self.current_frame_index + int(round(delta_seconds * fps))
+        return self.seek_frame(target)
+
     def release(self) -> None:
-        if self._cap is not None:
-            try:
-                self._cap.release()
-            finally:
-                self._cap = None
+        with self._cap_lock:
+            if self._cap is not None:
+                try:
+                    self._cap.release()
+                finally:
+                    self._cap = None
 
     def __enter__(self) -> "VideoSource":
         self.open()
@@ -246,14 +287,15 @@ class BoundedFrameBuffer:
         if maxsize < 1:
             raise ValueError("maxsize must be >= 1")
         self.maxsize = maxsize
-        self._queue: deque[tuple[float, np.ndarray]] = deque()
+        self._queue: deque[tuple[float, Any]] = deque()
         self._lock = threading.Lock()
         self._not_empty = threading.Condition(self._lock)
+        self._not_full = threading.Condition(self._lock)
         self.dropped_frames = 0
         self.pushed_frames = 0
         self._closed = False
 
-    def push(self, frame: np.ndarray, timestamp: float | None = None) -> None:
+    def push(self, frame: Any, timestamp: float | None = None) -> None:
         ts = time.monotonic() if timestamp is None else timestamp
         with self._lock:
             if self._closed:
@@ -265,15 +307,32 @@ class BoundedFrameBuffer:
             self.pushed_frames += 1
             self._not_empty.notify()
 
-    def pop(self, timeout: float = 0.05) -> tuple[float, np.ndarray] | None:
+    def push_blocking(self, frame: Any, timestamp: float | None = None, timeout: float = 0.05) -> bool:
+        """Push without dropping frames, waiting up to timeout when full (used for ordered playback)."""
+        ts = time.monotonic() if timestamp is None else timestamp
+        with self._lock:
+            if self._closed:
+                return False
+            if len(self._queue) >= self.maxsize:
+                self._not_full.wait(timeout=timeout)
+            if self._closed or len(self._queue) >= self.maxsize:
+                return False
+            self._queue.append((ts, frame))
+            self.pushed_frames += 1
+            self._not_empty.notify()
+            return True
+
+    def pop(self, timeout: float = 0.05) -> tuple[float, Any] | None:
         with self._lock:
             if not self._queue and not self._closed:
                 self._not_empty.wait(timeout=timeout)
             if not self._queue:
                 return None
-            return self._queue.popleft()
+            item = self._queue.popleft()
+            self._not_full.notify()
+            return item
 
-    def pop_latest(self, timeout: float = 0.05) -> tuple[float, np.ndarray] | None:
+    def pop_latest(self, timeout: float = 0.05) -> tuple[float, Any] | None:
         """Return newest frame and discard older queued frames to avoid latency buildup."""
         with self._lock:
             if not self._queue and not self._closed:
@@ -285,12 +344,27 @@ class BoundedFrameBuffer:
                 self.dropped_frames += dropped
             item = self._queue[-1]
             self._queue.clear()
+            self._not_full.notify_all()
             return item
+
+    def clear(self) -> int:
+        with self._lock:
+            n = len(self._queue)
+            self._queue.clear()
+            self._not_full.notify_all()
+            return n
+
+    def reopen(self) -> None:
+        with self._lock:
+            self._closed = False
+            self._queue.clear()
+            self._not_full.notify_all()
 
     def close(self) -> None:
         with self._lock:
             self._closed = True
             self._not_empty.notify_all()
+            self._not_full.notify_all()
 
     def __len__(self) -> int:
         with self._lock:
