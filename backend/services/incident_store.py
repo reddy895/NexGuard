@@ -26,7 +26,8 @@ class IncidentStore:
         self.incidents_dir.mkdir(parents=True, exist_ok=True)
         self.counter_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._last_camera_incident: dict[str, tuple[float, str]] = {}
+        # camera_id -> list of (timestamp, set_of_track_ids, incident_id)
+        self._recent_by_camera: dict[str, list[tuple[float, set[int], str]]] = {}
 
     def _next_incident_id(self) -> str:
         current = 0
@@ -49,14 +50,22 @@ class IncidentStore:
         tmp.replace(target)
 
     def create_or_dedup(self, payload: IncidentCreate, now: float | None = None) -> tuple[IncidentRecord, bool]:
-        """Persist a new incident or return existing active record if inside camera cooldown."""
+        """Persist a new incident or return existing matching record if inside cooldown."""
         ts = time.monotonic() if now is None else now
+        req_tracks = set(payload.involved_track_ids)
         with self._lock:
-            prev = self._last_camera_incident.get(payload.camera_id)
-            if prev is not None and (ts - prev[0]) < self.cooldown_seconds:
-                existing = self.get(prev[1])
-                if existing is not None:
-                    return existing, False
+            recent = [
+                entry
+                for entry in self._recent_by_camera.get(payload.camera_id, [])
+                if (ts - entry[0]) < self.cooldown_seconds
+            ]
+            self._recent_by_camera[payload.camera_id] = recent
+            for _, prev_tracks, prev_id in recent:
+                same_tracks = (not req_tracks and not prev_tracks) or bool(req_tracks & prev_tracks)
+                if same_tracks:
+                    existing = self.get(prev_id)
+                    if existing is not None:
+                        return existing, False
 
             inc_id = self._next_incident_id()
             record = IncidentRecord(
@@ -67,7 +76,8 @@ class IncidentStore:
                 dispatch_attempts=[],
             )
             self._write_record(record)
-            self._last_camera_incident[payload.camera_id] = (ts, inc_id)
+            recent.append((ts, req_tracks, inc_id))
+            self._recent_by_camera[payload.camera_id] = recent
             return record, True
 
     def record_dispatch_attempt(
@@ -116,3 +126,4 @@ class IncidentStore:
 
     def list_pending_or_failed(self) -> list[IncidentRecord]:
         return [r for r in self.list_all() if r.dispatch_status in {"pending", "failed"}]
+

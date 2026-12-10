@@ -57,7 +57,7 @@ class ByteTracker:
         high_thresh: float = 0.45,
         low_thresh: float = 0.15,
         iou_threshold: float = 0.25,
-        max_age: int = 15,
+        max_age: int = 35,
         max_center_dist_norm: float = 0.14,
     ) -> None:
         self.high_thresh = high_thresh
@@ -161,7 +161,26 @@ class ByteTracker:
         for t_idx, d_idx in matches2:
             self._update_track(self.tracks[t_idx], low_dets[d_idx], frame_diag)
 
-        for t_idx in unmatched_t2:
+        # Stage 3: lost-track recovery for established tracks (hits >= 2) against remaining high detections
+        unmatched_t3 = list(unmatched_t2)
+        if unmatched_t2 and unmatched_high:
+            lost_candidates = [t_idx for t_idx in unmatched_t2 if self.tracks[t_idx].hits >= 2]
+            rem_high_dets = [high_dets[d_idx] for d_idx in unmatched_high]
+            orig_dist = self.max_center_dist_norm
+            self.max_center_dist_norm = orig_dist * 1.45
+            matches3, _, rem_sub_d = self._associate(
+                lost_candidates, rem_high_dets, frame_diag, allow_distance_fallback=True
+            )
+            self.max_center_dist_norm = orig_dist
+            recovered_t = set()
+            for t_idx, sub_d in matches3:
+                orig_d = unmatched_high[sub_d]
+                self._update_track(self.tracks[t_idx], high_dets[orig_d], frame_diag)
+                recovered_t.add(t_idx)
+            unmatched_t3 = [t_idx for t_idx in unmatched_t2 if t_idx not in recovered_t]
+            unmatched_high = [unmatched_high[sub_d] for sub_d in rem_sub_d]
+
+        for t_idx in unmatched_t3:
             tr = self.tracks[t_idx]
             tr.age += 1
             tr.time_since_update += 1
@@ -182,6 +201,43 @@ class ByteTracker:
 
         self.tracks = [t for t in self.tracks if t.time_since_update <= self.max_age]
         return [t for t in self.tracks if t.time_since_update == 0]
+
+    def retained_track_ids(self) -> set[int]:
+        """Return all track IDs currently retained (visible or temporarily occluded)."""
+        return {t.track_id for t in self.tracks}
+
+
+def select_accident_involved_tracks(
+    tracks: list[TrackState],
+    kinematics: KinematicAssessment,
+    frame_shape: tuple[int, ...],
+) -> tuple[int, ...]:
+    """Identify only the vehicles directly involved in the collision event."""
+    if kinematics.involved_track_ids:
+        return tuple(sorted(set(kinematics.involved_track_ids)))
+    if not tracks:
+        return ()
+    if len(tracks) == 1:
+        return (tracks[0].track_id,)
+
+    h, w = frame_shape[:2]
+    diag = max(math.hypot(float(w), float(h)), 1.0)
+    best_pair: tuple[float, tuple[int, ...]] | None = None
+    for i in range(len(tracks)):
+        for j in range(i + 1, len(tracks)):
+            a, b = tracks[i], tracks[j]
+            iou = compute_iou(a.bbox, b.bbox)
+            dist = math.hypot(a.center[0] - b.center[0], a.center[1] - b.center[1]) / diag
+            if iou >= 0.04 or dist <= 0.14:
+                score = iou * 2.0 + max(0.0, 1.0 - dist / 0.14)
+                pair = tuple(sorted((a.track_id, b.track_id)))
+                if best_pair is None or score > best_pair[0]:
+                    best_pair = (score, pair)
+    if best_pair is not None:
+        return best_pair[1]
+    # Fallback: single vehicle with highest sudden deceleration (never mark all unrelated cars)
+    slowed = max(tracks, key=lambda t: (t.deceleration, -t.speed))
+    return (slowed.track_id,)
 
 
 def assess_kinematics(
