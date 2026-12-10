@@ -26,6 +26,12 @@ function createServer({ config, sessionManager, dispatcher }) {
   });
 
   app.use(express.json({ limit: '1mb' }));
+  app.use((err, _req, res, next) => {
+    if (err && err.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'Malformed JSON body', code: 'INVALID_JSON' });
+    }
+    return next(err);
+  });
 
   const requireAuth = (req, res, next) => {
     const provided = req.header('x-api-key') || '';
