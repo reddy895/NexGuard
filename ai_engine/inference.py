@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class SurveillanceSummary:
     frames_processed: int
+    frames_skipped: int
     dropped_frames: int
     avg_fps: float
     avg_latency_ms: float
@@ -93,6 +94,7 @@ class InferenceEngine:
         self.latency_meter = RollingLatency(window=30)
 
         self.frames_processed = 0
+        self.frames_skipped = 0
         self.incidents_confirmed = 0
         self.active_incident_id: str | None = None
         self._paused = False
@@ -336,7 +338,7 @@ class InferenceEngine:
                         continue
                     _, frame = item
                 else:
-                    ok, frame = self.camera.read()
+                    ok, frame = self._read_uploaded_frame()
                     if not ok or frame is None:
                         logger.info("End of video stream reached (%d frames processed)", self.frames_processed)
                         break
@@ -367,10 +369,28 @@ class InferenceEngine:
         )
         return 0
 
+    def _read_uploaded_frame(self) -> tuple[bool, np.ndarray | None]:
+        """Read next frame from uploaded video, skipping frames when source FPS exceeds cap."""
+        ok, frame = self.camera.read()
+        if not ok or frame is None:
+            return False, None
+        src_fps = self.camera.source_fps
+        if self.realtime_playback and src_fps > float(self.settings.max_fps) * 1.25:
+            # Skip intermediate decoded frames so playback stays near real-time under <=20 FPS processing
+            stride = max(1, int(round(src_fps / float(self.settings.max_fps))))
+            for _ in range(stride - 1):
+                ok_next, next_frame = self.camera.read()
+                if not ok_next or next_frame is None:
+                    break
+                frame = next_frame
+                self.frames_skipped += 1
+        return True, frame
+
     def summary(self) -> SurveillanceSummary:
         dropped = self._buffer.dropped_frames if self._buffer is not None else 0
         return SurveillanceSummary(
             frames_processed=self.frames_processed,
+            frames_skipped=self.frames_skipped,
             dropped_frames=dropped,
             avg_fps=round(self.fps_meter.fps, 2),
             avg_latency_ms=round(self.latency_meter.avg_ms, 2),
