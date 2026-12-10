@@ -169,7 +169,12 @@ class EmergencyDispatcher {
     }
 
     if (this._ledger[id]) {
-      return { status: 'duplicate', cached: true, ...this._ledger[id] };
+      return {
+        ...this._ledger[id],
+        status: 'duplicate',
+        original_status: this._ledger[id].status,
+        cached: true,
+      };
     }
 
     const messageText = formatIncidentMessage(incident);
