@@ -18,7 +18,7 @@ cp .env.example .env
 ```
 
 Edit `.env` before live use:
-- `WHATSAPP_TARGET=91XXXXXXXXXX` (replace with international digits, e.g. `919876543210`)
+- `WHATSAPP_TARGET=9591152862` (10-digit Indian numbers normalize automatically to `+919591152862`)
 - `WHATSAPP_PRODUCTION_DISPATCH=true` (keep `false` during safe testing)
 - `CAMERA_ID=CAM-01`
 - `CAMERA_LOCATION=Main Road Junction`
@@ -51,6 +51,7 @@ Choose:
 - `[2] Upload Video` (`.mp4`, `.avi`, `.mov`, `.mkv`, `.webm` via GUI picker or terminal path)
 
 ### OpenCV Window Keyboard Controls
+- `F` — Toggle Fullscreen / Maximized Window
 - `Q` — Quit cleanly
 - `P` — Pause / Resume
 - `S` — Save manual snapshot to `storage/snapshots/`
@@ -99,3 +100,4 @@ npm test
 - [Empirical Training Metrics](docs/training_results_snapshot.md)
 - [Acceptance Verification Report](docs/acceptance_report.md)
 - [WhatsApp Service & Cloud API Migration](docs/whatsapp.md)
+

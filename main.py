@@ -28,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", default=None, help="Compute device override: auto | cuda | cpu")
     parser.add_argument("--max-frames", type=int, default=None, help="Stop automatically after N processed frames")
     parser.add_argument("--headless", action="store_true", help="Run without OpenCV GUI window")
+    parser.add_argument("--fullscreen", action="store_true", help="Start surveillance window in fullscreen mode")
     parser.add_argument("--fast", action="store_true", help="Process uploaded video at max 20 FPS without playback pacing")
     parser.add_argument("--test-mode", action="store_true", help="Safe test mode (disables live WhatsApp sends)")
     parser.add_argument("--check", action="store_true", help="Inspect hardware/config/display and exit")
@@ -56,6 +57,7 @@ def run_surveillance_session(
     selected: SelectedInput,
     headless: bool = False,
     max_frames: int | None = None,
+    start_fullscreen: bool = False,
 ) -> int:
     """Execute the surveillance session using InferenceEngine and AlertBridge."""
     from ai_engine.alert_bridge import AlertBridge
@@ -70,6 +72,7 @@ def run_surveillance_session(
         headless=headless,
         realtime_playback=selected.realtime_playback,
         max_frames=max_frames,
+        start_fullscreen=start_fullscreen,
         alert_bridge=bridge,
     )
     try:
@@ -142,7 +145,15 @@ def main(
 
     session_fn = runner or run_surveillance_session
     try:
-        return session_fn(settings, selected, args.headless, args.max_frames)
+        if runner is not None:
+            return session_fn(settings, selected, args.headless, args.max_frames)
+        return run_surveillance_session(
+            settings,
+            selected,
+            args.headless,
+            args.max_frames,
+            start_fullscreen=args.fullscreen,
+        )
     except KeyboardInterrupt:
         print("\nInterrupted by user; shutting down cleanly.")
         return 0
