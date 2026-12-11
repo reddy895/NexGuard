@@ -16,7 +16,7 @@ from ai_engine.incident_manager import IncidentLifecycleState, IncidentManager
 from ai_engine.inference import InferenceEngine
 from ai_engine.overlay import OverlayState, render_surveillance_overlay, severity_bgr_color
 from ai_engine.severity import SeverityClassifier, SeverityLevel
-from ai_engine.tracker import KinematicAssessment, TrackState
+from ai_engine.tracker import KinematicAssessment, TrackState, assess_kinematics
 from backend.schemas.incident import IncidentRecord
 from backend.services.incident_store import IncidentStore
 from backend.services.whatsapp_client import DispatchOutcome
@@ -357,4 +357,24 @@ def test_overlay_severity_colors_match_specification() -> None:
         ),
     )
     assert out.shape == frame.shape
+
+
+def test_high_yolo_confidence_without_collision_never_fabricates_severity() -> None:
+    clf = SeverityClassifier()
+    tr = TrackState(track_id=1, bbox=(10.0, 20.0, 90.0, 70.0), class_id=2, class_name="car", confidence=0.99)
+    kin = assess_kinematics([tr], (480, 640))
+    sev = clf.classify(
+        accident_status="NONE",
+        accident_confidence=0.10,
+        spatial_prob=0.12,
+        temporal_prob=0.08,
+        kinematics=kin,
+        involved_tracks=[tr],
+    )
+    assert sev.level == SeverityLevel.UNKNOWN
+    assert sev.is_determined() is False
+    breakdown = sev.confidence_breakdown()
+    assert breakdown["accident_confidence"] == 0.10
+    assert breakdown["damage_confidence"] == 0.0
+    assert breakdown["severity_confidence"] == 0.0
 
