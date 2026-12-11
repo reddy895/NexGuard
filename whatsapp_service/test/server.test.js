@@ -380,3 +380,66 @@ test('EmergencyDispatcher prioritizes CRITICAL/HIGH incidents and sends single d
 
   fs.rmSync(base, { recursive: true, force: true });
 });
+
+test('EmergencyDispatcher routes Judge Demo safely by default and supports authorized demoTarget override', async () => {
+  const { config, base } = makeTempConfig({ target: '919591152862', demoAllowLive: false, demoTarget: '' });
+  let liveCalls = 0;
+  const dSafe = new EmergencyDispatcher({
+    config,
+    sessionManager: { state: 'READY', ready: true, authenticated: true },
+    transport: {
+      async sendAlert() {
+        liveCalls += 1;
+        return { provider: 'mock', message_id: 'live-1' };
+      },
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+
+  const safeRes = await dSafe.dispatch(
+    {
+      incident_id: 'NG-DEMO-SAFE-1',
+      severity: 'HIGH',
+      is_demo_scenario: true,
+      scenario_id: 'DEMO-HIGH-03',
+      footage_type: 'synthetic',
+      confidence: 0.08,
+      camera_id: 'CAM-01',
+      timestamp: '2026-12-11 22:00:00',
+    },
+    { imageBuffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }
+  );
+  assert.equal(safeRes.status, 'simulated');
+  assert.equal(safeRes.dispatch_status, 'DEMO_SAFE');
+  assert.equal(safeRes.has_image, true);
+  assert.equal(liveCalls, 0);
+
+  // Authorized demoTarget routes through live transport cleanly
+  const cfgAuth = makeTempConfig({ target: '919591152862', demoTarget: '919591152862', demoAllowLive: false });
+  let capturedDigits = null;
+  const dAuth = new EmergencyDispatcher({
+    config: cfgAuth.config,
+    sessionManager: { state: 'READY', ready: true, authenticated: true },
+    transport: {
+      async sendAlert(args) {
+        capturedDigits = args.digits;
+        return { provider: 'mock', recipient_chat_id: '919591152862@c.us', message_id: 'demo-live-1', ack: 1, delivery_confirmed: true, dispatch_status: 'DELIVERED' };
+      },
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  const authRes = await dAuth.dispatch({
+    incident_id: 'NG-DEMO-AUTH-1',
+    severity: 'MODERATE',
+    is_demo_scenario: true,
+    scenario_id: 'DEMO-MOD-02',
+    confidence: 0.11,
+    camera_id: 'CAM-01',
+    timestamp: '2026-12-11 22:00:05',
+  });
+  assert.equal(authRes.status, 'sent');
+  assert.equal(capturedDigits, '919591152862');
+
+  fs.rmSync(base, { recursive: true, force: true });
+  fs.rmSync(cfgAuth.base, { recursive: true, force: true });
+});

@@ -191,3 +191,27 @@ test('formatIncidentMessage generates exact dynamic headers and fields for all 4
   assert.ok(escMsg.includes('SEVERITY ESCALATION: Incident upgraded from MODERATE to CRITICAL.'));
 });
 
+test('formatIncidentMessage formats Judge Demo LOW, MODERATE, and HIGH headers with synthetic designation', () => {
+  for (const [sev, hdr] of [
+    ['LOW', 'NEXGUARD LOW SEVERITY ALERT'],
+    ['MODERATE', 'NEXGUARD MODERATE ACCIDENT ALERT'],
+    ['HIGH', 'NEXGUARD HIGH SEVERITY EMERGENCY ALERT'],
+  ]) {
+    const out = formatIncidentMessage({
+      incident_id: `NG-DEMO-${sev}`,
+      severity: sev,
+      is_demo_scenario: true,
+      scenario_id: `DEMO-${sev}`,
+      footage_type: 'synthetic',
+      camera_id: 'CAM-01',
+      involved_track_ids: [1, 2],
+      confidence: 0.12,
+      damage_assessment: 'UNKNOWN',
+      timestamp: '2026-12-11 22:00:00',
+    });
+    assert.ok(out.startsWith(hdr));
+    assert.ok(out.includes('[JUDGE DEMO — SYNTHETIC FOOTAGE | Scenario: DEMO-'));
+    assert.ok(out.includes('Accident Confidence: 12%'));
+  }
+});
+
