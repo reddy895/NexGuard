@@ -43,6 +43,12 @@ class ManagedIncident:
     peak_heading_deg: float = 0.0
     peak_rollover_count: int = 0
     recommended_action: str = "Inspect live feed and evidence snapshot immediately to assess collision details."
+    scenario_id: str | None = None
+    expected_severity: str | None = None
+    ai_prediction_severity: str | None = None
+    ai_confidence: float = 0.0
+    is_demo_scenario: bool = False
+    prediction_agreement: str | None = None
     state: IncidentLifecycleState = IncidentLifecycleState.ACCIDENT_CONFIRMED
     alert_dispatched: bool = False
     alert_pending: bool = True
@@ -231,6 +237,61 @@ class IncidentManager:
             alert_pending=True,
             alert_dispatched=False,
             centroid=centroid,
+            created_at_mono=ts,
+        )
+        self._active[inc_id] = inc
+        self._history.append(inc)
+        return inc, True
+
+    def register_judge_scenario_incident(
+        self,
+        *,
+        scenario_id: str,
+        expected_severity: str,
+        expected_severity_level: int,
+        involved_track_ids: tuple[int, ...],
+        ai_confidence: float,
+        ai_prediction_severity: str,
+        prediction_agreement: str,
+        now: float | None = None,
+    ) -> tuple[ManagedIncident, bool]:
+        """Register deterministic judge demo workflow incident without altering AI model predictions."""
+        for existing in list(self._active.values()) + list(reversed(self._history)):
+            if existing.is_demo_scenario and existing.scenario_id == scenario_id:
+                existing.ai_confidence = max(existing.ai_confidence, float(ai_confidence))
+                existing.ai_prediction_severity = ai_prediction_severity
+                existing.prediction_agreement = prediction_agreement
+                if existing.incident_id in self._active:
+                    existing.frames_since_last_seen = 0
+                return existing, False
+
+        ts = time.monotonic() if now is None else now
+        inc_id = self.next_local_id()
+        sev_upper = str(expected_severity).upper()
+        sev_disp = format_severity_label(sev_upper)
+        track_set = {int(t) for t in involved_track_ids}
+        inc = ManagedIncident(
+            incident_id=inc_id,
+            involved_track_ids=set(track_set),
+            active_track_ids=set(track_set),
+            confidence=float(ai_confidence),
+            damage_assessment="UNKNOWN (synthetic demo)",
+            damage_overlay_status="UNDER REVIEW",
+            severity=sev_upper,
+            severity_level=int(expected_severity_level),
+            severity_display=sev_disp,
+            severity_score=0.0,
+            severity_confidence=0.0,
+            recommended_action=f"Judge Demo ({sev_upper}): Review snapshot & verify real-vs-demo evaluation.",
+            scenario_id=scenario_id,
+            expected_severity=sev_upper,
+            ai_prediction_severity=ai_prediction_severity,
+            ai_confidence=float(ai_confidence),
+            is_demo_scenario=True,
+            prediction_agreement=prediction_agreement,
+            state=IncidentLifecycleState.ACCIDENT_CONFIRMED,
+            alert_pending=True,
+            alert_dispatched=False,
             created_at_mono=ts,
         )
         self._active[inc_id] = inc
