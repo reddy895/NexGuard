@@ -105,6 +105,9 @@ def run_surveillance_session(
                 evaluation_mode=current.evaluation_mode,
             )
             rc = engine.run()
+            if engine.gt_evaluator is not None:
+                print("\n=== NEXGUARD EVALUATION SUMMARY (AI PREDICTION vs EXPECTED SCENARIO) ===")
+                print(json.dumps(engine.gt_evaluator.summary_dict(), indent=2))
             if engine.next_action == "select_new" and not headless:
                 try:
                     current = prompt_input_source(default_camera_source=settings.camera_source)
