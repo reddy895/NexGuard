@@ -17,7 +17,7 @@ from ai_engine.accident_analyzer import AccidentAnalyzer, AccidentDecision
 from ai_engine.camera import BoundedFrameBuffer, VideoSource
 from ai_engine.config import Settings, format_international_phone
 from ai_engine.damage_assessor import DamageAssessor
-from ai_engine.demo_scenarios import EvaluationMode, ScenarioSpec
+from ai_engine.demo_scenarios import EvaluationMode, GroundTruthEvaluator, ScenarioSpec
 from ai_engine.detector import VehicleDetector
 from ai_engine.display import WindowController
 from ai_engine.incident_manager import IncidentLifecycleState, IncidentManager, ManagedIncident
@@ -148,6 +148,9 @@ class InferenceEngine:
         self._last_raw_frame: np.ndarray | None = None
         self._last_suspected_tracks: set[int] = set()
         self._last_ai_severity: SeverityAssessment | None = None
+        self.gt_evaluator: GroundTruthEvaluator | None = (
+            GroundTruthEvaluator(scenario_spec, evaluation_mode) if scenario_spec is not None else None
+        )
 
     def setup(self) -> None:
         self.settings.require_valid()
@@ -342,7 +345,14 @@ class InferenceEngine:
                 scenario_label=self.scenario_spec.title if self.scenario_spec is not None else None,
                 expected_severity=self.scenario_spec.expected_severity if self.scenario_spec is not None else None,
                 ai_prediction_status=self._last_decision.accident_status if self._last_decision is not None else "NONE",
+                ai_prediction_severity=self._last_ai_severity.level.value if self._last_ai_severity is not None else "UNKNOWN",
                 ai_confidence=self._last_decision.combined_confidence if self._last_decision is not None else 0.0,
+                agreement_status=self.gt_evaluator.latest.agreement_status if self.gt_evaluator is not None else None,
+                demo_involved_count=(
+                    len(primary.involved_track_ids) if primary is not None else len(self.incident_manager.active_involved_track_map())
+                )
+                if self.scenario_spec is not None
+                else None,
             )
 
     def _assess_incident_damage(
@@ -429,7 +439,36 @@ class InferenceEngine:
             if status is not None:
                 self.incident_manager.sync_dispatch_status(inc.incident_id, status)
 
-    def process_frame(self, frame: np.ndarray) -> tuple[np.ndarray, list[TrackState], AccidentDecision]:
+    def _maybe_trigger_judge_demo(self, frame: np.ndarray, timestamp_sec: float) -> None:
+        """Trigger deterministic Judge Scenario incident workflow at scenario interval onset.
+
+        Strictly never modifies AI detector/analyzer predictions.
+        """
+        if self.gt_evaluator is None or self.scenario_spec is None:
+            return
+        with self._state_lock:
+            if not self.gt_evaluator.should_trigger_demo_workflow(timestamp_sec):
+                return
+            ai_status = self._last_decision.accident_status if self._last_decision is not None else "NONE"
+            ai_conf = self._last_decision.combined_confidence if self._last_decision is not None else 0.0
+            ai_sev = self._last_ai_severity.level.value if self._last_ai_severity is not None else "UNKNOWN"
+            agreement = self.gt_evaluator.latest.agreement_status
+            inc, is_new = self.incident_manager.register_judge_scenario_incident(
+                scenario_id=self.scenario_spec.scenario_id,
+                expected_severity=self.scenario_spec.expected_severity,
+                expected_severity_level=self.scenario_spec.expected_severity_level,
+                involved_track_ids=self.scenario_spec.known_involved_track_ids or (1, 2),
+                ai_confidence=ai_conf,
+                ai_prediction_severity=ai_sev,
+                prediction_agreement=agreement,
+            )
+            if is_new:
+                self.active_incident_id = inc.incident_id
+                dec = self._last_decision or AccidentDecision(0.0, 0.0, 0.0, ai_conf, "NORMAL", ai_status, False, 0, ())
+                rendered = render_surveillance_overlay(frame, list(self._last_tracks), dec, self._overlay_state(paused=self._paused))
+                self._dispatch_new_incident(rendered, inc, dec)
+
+    def process_frame(self, frame: np.ndarray, timestamp_sec: float | None = None) -> tuple[np.ndarray, list[TrackState], AccidentDecision]:
         t0 = time.monotonic()
         detections = self.detector.detect(frame)
         with self._state_lock:
@@ -449,6 +488,14 @@ class InferenceEngine:
                 kinematics=kinematics,
                 involved_tracks=ai_involved,
             )
+            ts_val = timestamp_sec if timestamp_sec is not None else self.camera.current_timestamp_sec
+            if self.gt_evaluator is not None:
+                self.gt_evaluator.observe(
+                    timestamp_sec=ts_val,
+                    ai_status=decision.accident_status,
+                    ai_severity=self._last_ai_severity.level.value,
+                    ai_confidence=decision.combined_confidence,
+                )
 
             # 1. Update persistent incident lifecycle with active/retained tracks
             self.incident_manager.set_potential(decision.accident_status == "SUSPECTED")
@@ -514,6 +561,10 @@ class InferenceEngine:
 
             for esc_inc, prev_sev in escalations:
                 self._dispatch_escalation(rendered, esc_inc, decision, previous_severity=prev_sev)
+                rendered = render_surveillance_overlay(frame, tracks, decision, self._overlay_state(paused=self._paused))
+
+            if self.gt_evaluator is not None and new_incident is None:
+                self._maybe_trigger_judge_demo(frame, ts_val)
                 rendered = render_surveillance_overlay(frame, tracks, decision, self._overlay_state(paused=self._paused))
 
             self._last_rendered_frame = rendered
@@ -844,12 +895,14 @@ class InferenceEngine:
 
                 _, payload = item
                 frame_idx, captured_at, frame = payload
+                ts_sec = float(frame_idx) / max(self.camera.source_fps or 30.0, 1.0)
 
                 if async_ai:
                     if not is_live:
                         self._pace_uploaded_playback(target_playback_fps)
                         if self._ai_buffer is not None:
                             self._ai_buffer.push((frame_idx, time.monotonic(), frame), timestamp=captured_at)
+                        self._maybe_trigger_judge_demo(frame, ts_sec)
                     else:
                         self.delay_meter.add((time.monotonic() - captured_at) * 1000.0)
                     self.playback_fps_meter.tick()
@@ -859,7 +912,7 @@ class InferenceEngine:
                     tick = self.limiter.pace()
                     self.fps_meter.tick(tick)
                     self.playback_fps_meter.tick(tick)
-                    rendered, _, _ = self.process_frame(frame)
+                    rendered, _, _ = self.process_frame(frame, timestamp_sec=ts_sec)
 
                 if not self.headless:
                     cv2.imshow(self.WINDOW_NAME, self.window.render_frame(rendered))
