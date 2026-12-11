@@ -35,6 +35,13 @@ class OverlayState:
     is_video_upload: bool = False
     video_completed: bool = False
     progress_text: str = ""
+    evaluation_mode: str = "ai"
+    scenario_label: str | None = None
+    expected_severity: str | None = None
+    ai_prediction_status: str = "NONE"
+    ai_confidence: float = 0.0
+    agreement_status: str | None = None
+    demo_involved_count: int | None = None
 
 
 SEVERITY_BGR_COLORS: dict[str, tuple[int, int, int]] = {
@@ -207,26 +214,50 @@ def render_surveillance_overlay(
         else f"SEVERITY: {sev_disp} | DAMAGE: {dmg_disp}"
     )
 
-    lines: list[tuple[str, tuple[int, int, int]]] = [
-        (header_line, (235, 235, 235)),
-        (
-            f"ACCIDENT STATUS: {acc_status_label} | INCIDENT: {inc_label} | DISPATCH: {state.dispatch_status}",
-            (0, 110, 255) if is_alert else ((0, 200, 255) if suspected_tracks else (180, 220, 200)),
-        ),
-        (sev_line, sev_color),
-        (
-            f"TRACKED VEHICLES: {len(tracks)} | NORMAL: {len(normal_tracks)} | SUSPECTED: {len(suspected_tracks)} | CONFIRMED: {len(involved_tracks)}",
-            (225, 230, 235),
-        ),
-        (
-            f"AI FPS: {state.processing_fps:.1f} | PLAYBACK FPS: {playback_val:.1f} | WHATSAPP: {state.whatsapp_status}",
-            wa_color if wa_ok or state.whatsapp_status else (215, 220, 225),
-        ),
-        (
-            f"LATENCY: {state.avg_latency_ms:.1f}ms | DELAY: {state.frame_delay_ms:.1f}ms | DROPPED: {state.dropped_frames} | Q: {state.queue_size}",
-            (205, 210, 220),
-        ),
-    ]
+    if state.scenario_label is not None:
+        mode_tag = "JUDGE DEMO" if state.evaluation_mode == "judge" else "AI EVALUATION"
+        lines: list[tuple[str, tuple[int, int, int]]] = [
+            (f"NEXGUARD AI SURVEILLANCE | MODE: {mode_tag} | SCENARIO: {state.scenario_label}", (245, 248, 252)),
+            (header_line, (215, 222, 230)),
+            (
+                f"ACCIDENT STATUS: {acc_status_label} | INCIDENT: {inc_label} | DISPATCH: {state.dispatch_status}",
+                (0, 110, 255) if is_alert else ((0, 200, 255) if suspected_tracks else (180, 220, 200)),
+            ),
+            (sev_line, sev_color),
+            (
+                f"VEHICLES INVOLVED: {state.demo_involved_count if state.demo_involved_count is not None else len(involved_tracks)} | TRACKED: {len(tracks)} | AI CONFIDENCE: {int(round(state.ai_confidence * 100))}%",
+                (225, 230, 235),
+            ),
+            (
+                f"INFERENCE FPS: {state.processing_fps:.1f} | PLAYBACK FPS: {playback_val:.1f} | WHATSAPP: {state.whatsapp_status}",
+                wa_color if wa_ok or state.whatsapp_status else (215, 220, 225),
+            ),
+            (
+                f"LATENCY: {state.avg_latency_ms:.1f}ms | DELAY: {state.frame_delay_ms:.1f}ms | DROPPED: {state.dropped_frames} | Q: {state.queue_size}",
+                (205, 210, 220),
+            ),
+        ]
+    else:
+        lines = [
+            (header_line, (235, 235, 235)),
+            (
+                f"ACCIDENT STATUS: {acc_status_label} | INCIDENT: {inc_label} | DISPATCH: {state.dispatch_status}",
+                (0, 110, 255) if is_alert else ((0, 200, 255) if suspected_tracks else (180, 220, 200)),
+            ),
+            (sev_line, sev_color),
+            (
+                f"TRACKED VEHICLES: {len(tracks)} | NORMAL: {len(normal_tracks)} | SUSPECTED: {len(suspected_tracks)} | CONFIRMED: {len(involved_tracks)}",
+                (225, 230, 235),
+            ),
+            (
+                f"AI FPS: {state.processing_fps:.1f} | PLAYBACK FPS: {playback_val:.1f} | WHATSAPP: {state.whatsapp_status}",
+                wa_color if wa_ok or state.whatsapp_status else (215, 220, 225),
+            ),
+            (
+                f"LATENCY: {state.avg_latency_ms:.1f}ms | DELAY: {state.frame_delay_ms:.1f}ms | DROPPED: {state.dropped_frames} | Q: {state.queue_size}",
+                (205, 210, 220),
+            ),
+        ]
 
     panel_w = min(w - 20, 740)
     panel_h = 16 + len(lines) * 22
