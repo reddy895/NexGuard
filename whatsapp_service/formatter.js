@@ -38,6 +38,14 @@ const SEVERITY_HEADERS = Object.freeze({
   SUSPECTED: 'NEXGUARD — ACCIDENT ALERT',
 });
 
+const DEMO_SEVERITY_HEADERS = Object.freeze({
+  LOW: 'NEXGUARD LOW SEVERITY ALERT',
+  MODERATE: 'NEXGUARD MODERATE ACCIDENT ALERT',
+  HIGH: 'NEXGUARD HIGH SEVERITY EMERGENCY ALERT',
+  CRITICAL: 'NEXGUARD CRITICAL EMERGENCY DEMO ALERT',
+  UNKNOWN: 'NEXGUARD DEMO SCENARIO ALERT',
+});
+
 const SEVERITY_DISPLAY = Object.freeze({
   LOW: 'LEVEL 1 — LOW',
   MODERATE: 'LEVEL 2 — MODERATE',
@@ -68,7 +76,9 @@ function formatIncidentMessage(incident) {
     throw new Error('Incident payload missing required incident_id');
   }
   const severityKey = String(incident.severity || 'UNKNOWN').trim().toUpperCase();
-  const header = SEVERITY_HEADERS[severityKey] || SEVERITY_HEADERS.UNKNOWN;
+  const isDemo = incident.is_demo_scenario === true || incident.is_demo_scenario === 'true';
+  const headerMap = isDemo ? DEMO_SEVERITY_HEADERS : SEVERITY_HEADERS;
+  const header = headerMap[severityKey] || headerMap.UNKNOWN;
   const severityLabel = SEVERITY_DISPLAY[severityKey] || SEVERITY_DISPLAY.UNKNOWN;
   const isEscalation = incident.is_escalation === true || incident.is_escalation === 'true';
   const prevSev = incident.previous_severity ? String(incident.previous_severity).trim().toUpperCase() : null;
@@ -95,9 +105,11 @@ function formatIncidentMessage(incident) {
   const lines = [
     header,
     '',
-    isEscalation && prevSev
-      ? `SEVERITY ESCALATION: Incident upgraded from ${prevSev} to ${severityKey}.`
-      : 'An accident has been detected.',
+    isDemo
+      ? `[JUDGE DEMO — ${String(incident.footage_type || 'synthetic').toUpperCase()} FOOTAGE | Scenario: ${incident.scenario_id || 'DEMO'}]`
+      : isEscalation && prevSev
+        ? `SEVERITY ESCALATION: Incident upgraded from ${prevSev} to ${severityKey}.`
+        : 'An accident has been detected.',
     '',
     `Incident ID: ${incident.incident_id}`,
     `Severity Level: ${severityLabel}`,
@@ -118,6 +130,7 @@ function formatIncidentMessage(incident) {
 
 module.exports = {
   SEVERITY_HEADERS,
+  DEMO_SEVERITY_HEADERS,
   SEVERITY_DISPLAY,
   formatConfidencePercent,
   formatOptionalConfidence,
