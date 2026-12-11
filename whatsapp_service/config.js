@@ -53,7 +53,9 @@ function loadConfig(env = process.env) {
   const logsDir = path.isAbsolute(logsDirRaw) ? logsDirRaw : path.resolve(ROOT_DIR, logsDirRaw);
 
   const target = normalizeRecipient(env.WHATSAPP_TARGET || env.WHATSAPP_TARGET_NUMBER || '9591152862');
+  const demoTarget = normalizeRecipient(env.WHATSAPP_DEMO_TARGET || '');
   const testMode = parseBool(env.NEXGUARD_TEST_MODE, false);
+  const demoAllowLive = testMode ? false : parseBool(env.WHATSAPP_DEMO_ALLOW_LIVE, false);
   const rawProd = env.WHATSAPP_PRODUCTION_DISPATCH;
   const productionDispatchExplicit = rawProd !== undefined && rawProd !== null && String(rawProd).trim() !== '';
   const productionDispatch = testMode ? false : parseBool(rawProd, true);
@@ -64,6 +66,8 @@ function loadConfig(env = process.env) {
     apiKey: env.WHATSAPP_API_KEY || env.NEXGUARD_API_KEY || 'change-me-local-ipc-key',
     target,
     targetDisplay: formatInternationalPhone(target),
+    demoTarget,
+    demoAllowLive,
     sessionDir,
     logsDir,
     chromePath: env.WHATSAPP_CHROME_PATH || '/usr/bin/google-chrome',

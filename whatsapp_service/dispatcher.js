@@ -362,9 +362,33 @@ class EmergencyDispatcher {
     }
 
     this.logger.info(`[WHATSAPP] Incident received: ${id} (severity=${sev}${isEsc ? ', escalation' : ''})`);
+    const isDemo = incident.is_demo_scenario === true || incident.is_demo_scenario === 'true';
     const messageText = formatIncidentMessage(incident);
-    const targetOverride = normalizeRecipient(incident.target || this.config.target);
+    const preferredTarget = isDemo && this.config.demoTarget ? this.config.demoTarget : (incident.target || this.config.target);
+    const targetOverride = normalizeRecipient(preferredTarget);
     const recipient = validateRecipient(targetOverride);
+
+    if (isDemo && !this.config.demoAllowLive && !this.config.demoTarget) {
+      const reason = 'Judge demo safe dispatcher (WHATSAPP_DEMO_ALLOW_LIVE=false)';
+      const record = {
+        status: 'simulated',
+        dispatch_status: 'DEMO_SAFE',
+        incident_id: id,
+        dispatch_key: ledgerKey,
+        severity: sev,
+        is_demo_scenario: true,
+        scenario_id: incident.scenario_id || null,
+        reason,
+        recipient_valid: recipient.valid,
+        has_image: Boolean(attachment.imageBuffer || attachment.imagePath),
+        timestamp: new Date().toISOString(),
+      };
+      this._ledger[ledgerKey] = record;
+      this._writeJson(this.ledgerPath, this._ledger);
+      this._appendLog({ ...record, message_preview: messageText.slice(0, 140) });
+      this.logger.info(`[WHATSAPP DEMO] Demo alert handled safely for ${id} (${reason})`);
+      return record;
+    }
 
     if (this.config.testMode || !this.config.productionDispatch) {
       const reason = this.config.testMode
