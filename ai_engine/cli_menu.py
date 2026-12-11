@@ -8,16 +8,30 @@ from pathlib import Path
 from typing import Callable
 
 from ai_engine.camera import CameraError, SourceSpec, parse_source, validate_video_file
+from ai_engine.demo_scenarios import (
+    DEFAULT_METADATA_PATH,
+    EvaluationMode,
+    ScenarioSpec,
+    get_scenario_by_choice,
+)
 
-MENU_BANNER = """===================================
-       NEXGUARD AI SURVEILLANCE
-===================================
+MENU_BANNER = """========================================
+          NEXGUARD JUDGE DEMO
+========================================
 
-Choose your input source:
+SELECT ACCIDENT SCENARIO
 
-[1] Live CCTV / Webcam
-[2] Upload Video
+[1] LOW ACCIDENT
+[2] MODERATE ACCIDENT
+[3] HIGH ACCIDENT
+[4] LIVE CCTV
+[5] UPLOAD VIDEO
+[6] EXIT
 """
+
+
+class MenuExitRequested(Exception):
+    """Raised when the user selects [6] EXIT from the interactive menu."""
 
 
 @dataclass(frozen=True)
@@ -27,6 +41,8 @@ class SelectedInput:
     spec: SourceSpec
     mode_label: str
     realtime_playback: bool = True
+    scenario_spec: ScenarioSpec | None = None
+    evaluation_mode: EvaluationMode = EvaluationMode.AI_EVALUATION
 
 
 def try_gui_file_picker(title: str = "Select Video File for NexGuard") -> Path | None:
@@ -61,23 +77,46 @@ def prompt_input_source(
     print_fn: Callable[[str], None] = print,
     picker_fn: Callable[[], Path | None] = try_gui_file_picker,
     enable_gui_picker: bool = True,
+    metadata_path: str | Path = DEFAULT_METADATA_PATH,
+    evaluation_mode: EvaluationMode | None = None,
 ) -> SelectedInput:
-    """Display the NexGuard input menu and return a validated source selection."""
+    """Display the NexGuard Judge Demo menu and return a validated source selection."""
     print_fn(MENU_BANNER)
 
     while True:
-        choice = input_fn("Enter your choice: ").strip()
-        if choice == "1":
+        choice = input_fn("Select option: ").strip()
+        if choice in {"1", "2", "3"}:
+            try:
+                scen = get_scenario_by_choice(choice, metadata_path=metadata_path)
+                spec = parse_source(str(scen.video_path))
+                eff_mode = evaluation_mode or EvaluationMode.JUDGE_SCENARIO
+                return SelectedInput(
+                    spec=spec,
+                    mode_label=f"JUDGE DEMO ({scen.title})",
+                    realtime_playback=True,
+                    scenario_spec=scen,
+                    evaluation_mode=eff_mode,
+                )
+            except (CameraError, ValueError) as exc:
+                print_fn(f"[error] {exc}")
+                continue
+
+        if choice == "4":
             prompt = f"Enter camera index or RTSP URL [{default_camera_source}]: "
             raw = input_fn(prompt).strip() or str(default_camera_source)
             try:
                 spec = parse_source(raw)
-                return SelectedInput(spec=spec, mode_label="LIVE CCTV / WEBCAM", realtime_playback=False)
+                return SelectedInput(
+                    spec=spec,
+                    mode_label="LIVE CCTV / WEBCAM",
+                    realtime_playback=False,
+                    evaluation_mode=evaluation_mode or EvaluationMode.AI_EVALUATION,
+                )
             except CameraError as exc:
                 print_fn(f"[error] {exc}")
                 continue
 
-        if choice == "2":
+        if choice == "5":
             selected_path: Path | None = None
             if enable_gui_picker and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
                 use_picker = input_fn("Open file picker dialog? [y/N]: ").strip().lower()
@@ -97,7 +136,16 @@ def prompt_input_source(
                         break
             if selected_path is not None:
                 spec = parse_source(str(selected_path))
-                return SelectedInput(spec=spec, mode_label="UPLOADED VIDEO", realtime_playback=True)
+                return SelectedInput(
+                    spec=spec,
+                    mode_label="UPLOADED VIDEO",
+                    realtime_playback=True,
+                    evaluation_mode=evaluation_mode or EvaluationMode.AI_EVALUATION,
+                )
             continue
 
-        print_fn("[error] Invalid choice. Please enter 1 or 2.")
+        if choice == "6":
+            print_fn("Exiting NexGuard Judge Demo.")
+            raise MenuExitRequested("User selected [6] EXIT")
+
+        print_fn("[error] Invalid option. Please enter 1, 2, 3, 4, 5, or 6.")
