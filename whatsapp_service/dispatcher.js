@@ -5,6 +5,20 @@ const path = require('node:path');
 const { normalizeRecipient, validateRecipient } = require('./config');
 const { formatIncidentMessage } = require('./formatter');
 
+const SEVERITY_PRIORITY = Object.freeze({
+  CRITICAL: 1,
+  HIGH: 2,
+  MODERATE: 3,
+  LOW: 4,
+  UNKNOWN: 5,
+  SUSPECTED: 6,
+});
+
+function getSeverityPriority(item) {
+  const sev = String((item && (item.severity || (item.message_payload && item.message_payload.severity))) || 'UNKNOWN').toUpperCase();
+  return SEVERITY_PRIORITY[sev] || 5;
+}
+
 class DispatchError extends Error {
   constructor(message, code, statusCode = 500) {
     super(message);
@@ -203,15 +217,22 @@ class EmergencyDispatcher {
 
   _retainPending(incident, attachment, messageText, recipientTarget, reason, status = 'QUEUED') {
     const now = new Date().toISOString();
-    const existing = this._pending.find((p) => p.incident_id === incident.incident_id);
-    const snapshotPath = this._persistPendingSnapshot(incident.incident_id, attachment) || (existing && existing.snapshot_path) || null;
+    const id = incident.incident_id;
+    const isEsc = incident.is_escalation === true || incident.is_escalation === 'true';
+    const sev = String(incident.severity || 'UNKNOWN').toUpperCase();
+    const dispatchKey = incident.dispatch_key || (isEsc ? `${id}:ESCALATION:${sev}` : id);
+    const existing = this._pending.find((p) => (p.dispatch_key || p.incident_id) === dispatchKey);
+    const snapshotPath = this._persistPendingSnapshot(id, attachment) || (existing && existing.snapshot_path) || null;
     const maxAttempts = Number(this.config.maxRetryAttempts || 8);
 
     if (!existing) {
       const attempts = 1;
       const backoffMs = Math.min(60000, 2000 * (2 ** Math.max(0, attempts - 1)));
       this._pending.push({
-        incident_id: incident.incident_id,
+        incident_id: id,
+        dispatch_key: dispatchKey,
+        severity: sev,
+        priority: getSeverityPriority({ severity: sev }),
         recipient: recipientTarget,
         message_payload: { ...incident, formatted_message: messageText },
         snapshot_path: snapshotPath,
@@ -227,6 +248,8 @@ class EmergencyDispatcher {
       existing.attempt_count = Number(existing.attempt_count || 0) + 1;
       existing.last_attempt_at = now;
       existing.last_error = reason;
+      existing.severity = sev;
+      existing.priority = getSeverityPriority({ severity: sev });
       if (snapshotPath && !existing.snapshot_path) {
         existing.snapshot_path = snapshotPath;
       }
@@ -276,7 +299,12 @@ class EmergencyDispatcher {
     let flushed = 0;
     try {
       const nowMs = Date.now();
-      const snapshotList = [...this._pending];
+      const snapshotList = [...this._pending].sort((a, b) => {
+        const pa = getSeverityPriority(a);
+        const pb = getSeverityPriority(b);
+        if (pa !== pb) return pa - pb;
+        return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+      });
       for (const item of snapshotList) {
         if (item.dispatch_status === 'FAILED') continue;
         if (!force && item.next_retry_at && Date.parse(item.next_retry_at) > nowMs) continue;
@@ -320,17 +348,20 @@ class EmergencyDispatcher {
     if (!id) {
       throw new DispatchError('Missing incident_id', 'INVALID_PAYLOAD', 400);
     }
+    const isEsc = incident.is_escalation === true || incident.is_escalation === 'true';
+    const sev = String(incident.severity || 'UNKNOWN').toUpperCase();
+    const ledgerKey = incident.dispatch_key || (isEsc ? `${id}:ESCALATION:${sev}` : id);
 
-    if (this._ledger[id] && this._ledger[id].dispatch_status !== 'FAILED') {
+    if (this._ledger[ledgerKey] && this._ledger[ledgerKey].dispatch_status !== 'FAILED') {
       return {
-        ...this._ledger[id],
+        ...this._ledger[ledgerKey],
         status: 'duplicate',
-        original_status: this._ledger[id].status,
+        original_status: this._ledger[ledgerKey].status,
         cached: true,
       };
     }
 
-    this.logger.info(`[WHATSAPP] Incident received: ${id}`);
+    this.logger.info(`[WHATSAPP] Incident received: ${id} (severity=${sev}${isEsc ? ', escalation' : ''})`);
     const messageText = formatIncidentMessage(incident);
     const targetOverride = normalizeRecipient(incident.target || this.config.target);
     const recipient = validateRecipient(targetOverride);
@@ -343,12 +374,15 @@ class EmergencyDispatcher {
         status: 'simulated',
         dispatch_status: 'SIMULATED',
         incident_id: id,
+        dispatch_key: ledgerKey,
+        severity: sev,
+        is_escalation: isEsc,
         reason,
         recipient_valid: recipient.valid,
         has_image: Boolean(attachment.imageBuffer || attachment.imagePath),
         timestamp: new Date().toISOString(),
       };
-      this._ledger[id] = record;
+      this._ledger[ledgerKey] = record;
       this._writeJson(this.ledgerPath, this._ledger);
       this._appendLog({ ...record, message_preview: messageText.slice(0, 120) });
       this.logger.info(`[WHATSAPP] Simulated dispatch for ${id} (${reason})`);
@@ -357,7 +391,7 @@ class EmergencyDispatcher {
 
     if (!recipient.valid) {
       this._retainPending(incident, attachment, messageText, targetOverride, recipient.reason, 'FAILED');
-      this._appendLog({ status: 'failed', dispatch_status: 'FAILED', incident_id: id, code: 'INVALID_RECIPIENT', error: recipient.reason });
+      this._appendLog({ status: 'failed', dispatch_status: 'FAILED', incident_id: id, dispatch_key: ledgerKey, code: 'INVALID_RECIPIENT', error: recipient.reason });
       this.logger.error(`[WHATSAPP ERROR] ${recipient.reason}`);
       throw new DispatchError(recipient.reason, 'INVALID_RECIPIENT', 400);
     }
@@ -365,7 +399,7 @@ class EmergencyDispatcher {
     if (!this.session.ready || this.session.state !== 'READY') {
       const reason = `WhatsApp is disconnected (state=${this.session.state})`;
       this._retainPending(incident, attachment, messageText, targetOverride, reason, 'QUEUED');
-      this._appendLog({ status: 'failed', dispatch_status: 'QUEUED', incident_id: id, code: 'WHATSAPP_DISCONNECTED', error: reason });
+      this._appendLog({ status: 'failed', dispatch_status: 'QUEUED', incident_id: id, dispatch_key: ledgerKey, code: 'WHATSAPP_DISCONNECTED', error: reason });
       this.logger.error(`[WHATSAPP ERROR] ${reason}`);
       throw new DispatchError(reason, 'WHATSAPP_DISCONNECTED', 503);
     }
@@ -385,6 +419,9 @@ class EmergencyDispatcher {
         status: 'sent',
         dispatch_status: result.dispatch_status || 'ACCEPTED',
         incident_id: id,
+        dispatch_key: ledgerKey,
+        severity: sev,
+        is_escalation: isEsc,
         recipient: targetOverride,
         recipient_chat_id: result.recipient_chat_id || recipient.chatId,
         provider: result.provider,
@@ -394,9 +431,9 @@ class EmergencyDispatcher {
         has_image: Boolean(attachment.imageBuffer || attachment.imagePath),
         sent_at: new Date().toISOString(),
       };
-      this._ledger[id] = record;
+      this._ledger[ledgerKey] = record;
       this._writeJson(this.ledgerPath, this._ledger);
-      this._pending = this._pending.filter((p) => p.incident_id !== id);
+      this._pending = this._pending.filter((p) => (p.dispatch_key || p.incident_id) !== ledgerKey);
       this._writeJson(this.pendingPath, this._pending);
       this._appendLog(record);
       this.logger.info(`[WHATSAPP] Emergency alert ${record.dispatch_status} for ${id} (msg_id=${result.message_id})`);

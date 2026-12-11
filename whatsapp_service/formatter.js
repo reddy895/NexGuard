@@ -29,40 +29,98 @@ function formatTrackIds(incident) {
   return 'N/A';
 }
 
+const SEVERITY_HEADERS = Object.freeze({
+  LOW: 'NEXGUARD — LOW SEVERITY ACCIDENT ALERT',
+  MODERATE: 'NEXGUARD — MODERATE ACCIDENT ALERT',
+  HIGH: 'NEXGUARD — HIGH SEVERITY ACCIDENT ALERT',
+  CRITICAL: 'NEXGUARD — CRITICAL EMERGENCY ALERT',
+  UNKNOWN: 'NEXGUARD — ACCIDENT ALERT',
+  SUSPECTED: 'NEXGUARD — ACCIDENT ALERT',
+});
+
+const SEVERITY_DISPLAY = Object.freeze({
+  LOW: 'LEVEL 1 — LOW',
+  MODERATE: 'LEVEL 2 — MODERATE',
+  HIGH: 'LEVEL 3 — HIGH',
+  CRITICAL: 'LEVEL 4 — CRITICAL',
+  SUSPECTED: 'SUSPECTED',
+  UNKNOWN: 'UNKNOWN',
+});
+
+const SEVERITY_ACTIONS = Object.freeze({
+  LOW: 'Verify minor collision on CCTV feed and monitor traffic clearance.',
+  MODERATE: 'Verify incident on live feed and dispatch traffic response unit.',
+  HIGH: 'Prioritize immediate CCTV verification and dispatch emergency response units.',
+  CRITICAL: 'CRITICAL PRIORITY: Verify multi-vehicle/severe collision immediately and dispatch emergency services.',
+  SUSPECTED: 'Inspect live feed to verify suspected traffic anomaly before dispatching.',
+  UNKNOWN: 'Please verify the incident and take appropriate action.',
+});
+
+function formatOptionalConfidence(confidence) {
+  if (confidence === undefined || confidence === null || confidence === '') return 'Under evaluation';
+  const num = Number(confidence);
+  if (!Number.isFinite(num) || num < 0 || num > 1) return 'Under evaluation';
+  return `${Math.round(num * 100)}%`;
+}
+
 function formatIncidentMessage(incident) {
   if (!incident || !incident.incident_id) {
     throw new Error('Incident payload missing required incident_id');
   }
+  const severityKey = String(incident.severity || 'UNKNOWN').trim().toUpperCase();
+  const header = SEVERITY_HEADERS[severityKey] || SEVERITY_HEADERS.UNKNOWN;
+  const severityLabel = SEVERITY_DISPLAY[severityKey] || SEVERITY_DISPLAY.UNKNOWN;
+  const isEscalation = incident.is_escalation === true || incident.is_escalation === 'true';
+  const prevSev = incident.previous_severity ? String(incident.previous_severity).trim().toUpperCase() : null;
+
   const cameraId = incident.camera_id || 'CAM-01';
   const trackText = formatTrackIds(incident);
   const confText = formatConfidencePercent(incident.confidence);
+  const sevConfText = formatOptionalConfidence(incident.severity_confidence);
   const damageText = incident.damage_assessment ? String(incident.damage_assessment) : 'UNKNOWN';
+  const dmgConfNum = Number(incident.damage_confidence);
+  const damageLine = (
+    Number.isFinite(dmgConfNum) && dmgConfNum > 0 && dmgConfNum <= 1 && damageText !== 'UNKNOWN'
+      ? `${damageText} (${Math.round(dmgConfNum * 100)}%)`
+      : damageText
+  );
   const location = incident.camera_location || 'Configured camera location';
   const timestamp = incident.timestamp || new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const actionText = (
+    incident.recommended_action && String(incident.recommended_action).trim()
+      ? String(incident.recommended_action).trim()
+      : (SEVERITY_ACTIONS[severityKey] || SEVERITY_ACTIONS.UNKNOWN)
+  );
 
-  return [
-    'NEXGUARD — ACCIDENT ALERT',
+  const lines = [
+    header,
     '',
-    'An accident has been detected.',
+    isEscalation && prevSev
+      ? `SEVERITY ESCALATION: Incident upgraded from ${prevSev} to ${severityKey}.`
+      : 'An accident has been detected.',
     '',
     `Incident ID: ${incident.incident_id}`,
+    `Severity Level: ${severityLabel}`,
     `Camera ID: ${cameraId}`,
+    `Location: ${location}`,
     `Vehicle Track ID: ${trackText}`,
     '',
     `Accident Confidence: ${confText}`,
-    `Damage Assessment: ${damageText}`,
-    '',
-    `Location: ${location}`,
+    `Severity Confidence: ${sevConfText}`,
+    `Damage Assessment: ${damageLine}`,
     `Timestamp: ${timestamp}`,
     '',
     'Evidence: Accident snapshot attached.',
-    '',
-    'Please verify the incident and take appropriate action.',
-  ].join('\n');
+    `Action: ${actionText}`,
+  ];
+  return lines.join('\n');
 }
 
 module.exports = {
+  SEVERITY_HEADERS,
+  SEVERITY_DISPLAY,
   formatConfidencePercent,
+  formatOptionalConfidence,
   formatTrackIds,
   formatIncidentMessage,
 };

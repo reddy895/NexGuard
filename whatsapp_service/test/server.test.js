@@ -311,3 +311,72 @@ test('EmergencyDispatcher flushPending handles legacy pending items without mess
   assert.ok(sentPayload.caption.includes('88%'));
   fs.rmSync(base, { recursive: true, force: true });
 });
+
+test('EmergencyDispatcher prioritizes CRITICAL/HIGH incidents and sends single deduplicated escalation', async () => {
+  const { config, base } = makeTempConfig({ target: '9591152862', maxRetryAttempts: 3 });
+  const sentOrder = [];
+  const session = { state: 'DISCONNECTED', ready: false, authenticated: true };
+  const transport = {
+    async sendAlert(args) {
+      sentOrder.push(args.caption);
+      return {
+        provider: 'mock',
+        recipient_chat_id: args.chatId,
+        message_id: `msg-${sentOrder.length}`,
+        ack: 1,
+        delivery_confirmed: true,
+        dispatch_status: 'DELIVERED',
+      };
+    },
+  };
+  const d = new EmergencyDispatcher({
+    config,
+    sessionManager: session,
+    transport,
+    logger: { info() {}, warn() {}, error() {} },
+  });
+
+  // Queue LOW first, CRITICAL second while disconnected
+  await assert.rejects(() =>
+    d.dispatch({ incident_id: 'NG-PRIO-1', severity: 'LOW', confidence: 0.66, camera_id: 'CAM-1', timestamp: '2026-12-10 21:00:00' })
+  );
+  await assert.rejects(() =>
+    d.dispatch({ incident_id: 'NG-PRIO-2', severity: 'CRITICAL', confidence: 0.95, camera_id: 'CAM-1', timestamp: '2026-12-10 21:00:01' })
+  );
+
+  session.state = 'READY';
+  session.ready = true;
+  const flushed = await d.flushPending(true);
+  assert.equal(flushed.flushed, 2);
+  assert.ok(sentOrder[0].includes('NG-PRIO-2')); // CRITICAL sent before LOW
+  assert.ok(sentOrder[1].includes('NG-PRIO-1'));
+
+  // Escalation MODERATE -> CRITICAL sends once and deduplicates repeat escalation
+  const rInit = await d.dispatch({ incident_id: 'NG-ESC-9', severity: 'MODERATE', confidence: 0.78, camera_id: 'CAM-1', timestamp: '2026-12-10 21:05:00' });
+  assert.equal(rInit.status, 'sent');
+  const rEsc1 = await d.dispatch({
+    incident_id: 'NG-ESC-9',
+    severity: 'CRITICAL',
+    previous_severity: 'MODERATE',
+    is_escalation: true,
+    dispatch_key: 'NG-ESC-9:ESCALATION:CRITICAL',
+    confidence: 0.95,
+    camera_id: 'CAM-1',
+    timestamp: '2026-12-10 21:05:05',
+  });
+  assert.equal(rEsc1.status, 'sent');
+  const rEscDup = await d.dispatch({
+    incident_id: 'NG-ESC-9',
+    severity: 'CRITICAL',
+    previous_severity: 'MODERATE',
+    is_escalation: true,
+    dispatch_key: 'NG-ESC-9:ESCALATION:CRITICAL',
+    confidence: 0.95,
+    camera_id: 'CAM-1',
+    timestamp: '2026-12-10 21:05:06',
+  });
+  assert.equal(rEscDup.status, 'duplicate');
+  assert.equal(sentOrder.length, 4);
+
+  fs.rmSync(base, { recursive: true, force: true });
+});

@@ -147,3 +147,47 @@ test('WhatsAppSessionManager sets AUTH_FAILURE and recovers from stalled AUTHENT
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+test('formatIncidentMessage generates exact dynamic headers and fields for all 4 severity levels and escalations', () => {
+  const cases = [
+    ['LOW', 'NEXGUARD — LOW SEVERITY ACCIDENT ALERT', 'LEVEL 1 — LOW'],
+    ['MODERATE', 'NEXGUARD — MODERATE ACCIDENT ALERT', 'LEVEL 2 — MODERATE'],
+    ['HIGH', 'NEXGUARD — HIGH SEVERITY ACCIDENT ALERT', 'LEVEL 3 — HIGH'],
+    ['CRITICAL', 'NEXGUARD — CRITICAL EMERGENCY ALERT', 'LEVEL 4 — CRITICAL'],
+  ];
+  for (const [sev, expectedHeader, expectedLabel] of cases) {
+    const msg = formatIncidentMessage({
+      incident_id: `NG-SEV-${sev}`,
+      severity: sev,
+      camera_id: 'CAM-02',
+      camera_location: 'NH-44 Flyover',
+      involved_track_ids: [3, 9],
+      confidence: 0.86,
+      severity_confidence: 0.79,
+      damage_assessment: 'Major visible damage',
+      damage_confidence: 0.81,
+      timestamp: '2026-12-10 21:15:00',
+    });
+    assert.ok(msg.startsWith(expectedHeader));
+    assert.ok(msg.includes(`Severity Level: ${expectedLabel}`));
+    assert.ok(msg.includes('Accident Confidence: 86%'));
+    assert.ok(msg.includes('Severity Confidence: 79%'));
+    assert.ok(msg.includes('Damage Assessment: Major visible damage (81%)'));
+    assert.ok(msg.includes('Action: '));
+  }
+
+  const escMsg = formatIncidentMessage({
+    incident_id: 'NG-ESC-1',
+    severity: 'CRITICAL',
+    previous_severity: 'MODERATE',
+    is_escalation: true,
+    camera_id: 'CAM-01',
+    camera_location: 'Main Rd',
+    involved_track_ids: [2, 5, 7],
+    confidence: 0.94,
+    severity_confidence: 0.91,
+    damage_assessment: 'Severe visible damage',
+    timestamp: '2026-12-10 21:20:00',
+  });
+  assert.ok(escMsg.includes('SEVERITY ESCALATION: Incident upgraded from MODERATE to CRITICAL.'));
+});
+
