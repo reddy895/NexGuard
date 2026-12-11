@@ -39,6 +39,7 @@ class OverlayState:
     scenario_label: str | None = None
     expected_severity: str | None = None
     ai_prediction_status: str = "NONE"
+    ai_prediction_severity: str = "UNKNOWN"
     ai_confidence: float = 0.0
     agreement_status: str | None = None
     demo_involved_count: int | None = None
@@ -171,6 +172,16 @@ def render_surveillance_overlay(
     for tr, inc in involved_tracks:
         _draw_accident_vehicle(canvas, tr, inc)
 
+    # Highlight judge scenario workflow zone when demo triggers without synthetic YOLO boxes
+    if state.primary_incident is not None and state.primary_incident.is_demo_scenario and not involved_tracks:
+        inc = state.primary_incident
+        rx1, ry1 = int(w * 0.45), int(h * 0.42)
+        rx2, ry2 = int(w * 0.72), int(h * 0.69)
+        cv2.rectangle(canvas, (rx1, ry1), (rx2, ry2), (0, 0, 255), 3)
+        tag = f"DEMO WORKFLOW TARGET | {inc.incident_id} | {inc.severity_display} (AI: {state.ai_prediction_status})"
+        cv2.rectangle(canvas, (rx1, max(38, ry1 - 24)), (min(w - 10, rx1 + len(tag) * 8 + 14), ry1), (0, 0, 175), -1)
+        cv2.putText(canvas, tag, (rx1 + 6, max(54, ry1 - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (255, 255, 255), 1, cv2.LINE_AA)
+
     # 4. Minimal translucent HUD card (top-left, ROI blend to avoid full-frame copy)
     lc = state.lifecycle_state
     is_alert = lc in {
@@ -216,6 +227,13 @@ def render_surveillance_overlay(
 
     if state.scenario_label is not None:
         mode_tag = "JUDGE DEMO" if state.evaluation_mode == "judge" else "AI EVALUATION"
+        agr = state.agreement_status or "MONITORING"
+        agr_color = (
+            (80, 240, 140)
+            if agr == "MATCH"
+            else ((0, 220, 255) if agr == "PARTIAL_MATCH" else ((0, 140, 255) if agr == "DISAGREEMENT" else (180, 185, 195)))
+        )
+        inv_cnt = state.demo_involved_count if state.demo_involved_count is not None else len(involved_tracks)
         lines: list[tuple[str, tuple[int, int, int]]] = [
             (f"NEXGUARD AI SURVEILLANCE | MODE: {mode_tag} | SCENARIO: {state.scenario_label}", (245, 248, 252)),
             (header_line, (215, 222, 230)),
@@ -225,8 +243,12 @@ def render_surveillance_overlay(
             ),
             (sev_line, sev_color),
             (
-                f"VEHICLES INVOLVED: {state.demo_involved_count if state.demo_involved_count is not None else len(involved_tracks)} | TRACKED: {len(tracks)} | AI CONFIDENCE: {int(round(state.ai_confidence * 100))}%",
+                f"AI PREDICTION: {state.ai_prediction_status} / {state.ai_prediction_severity} (CONF: {int(round(state.ai_confidence * 100))}%) | TRACKED: {len(tracks)} | INVOLVED: {inv_cnt}",
                 (225, 230, 235),
+            ),
+            (
+                f"EXPECTED SCENARIO LABEL: {state.expected_severity or state.scenario_label} | STATUS: {agr}",
+                agr_color,
             ),
             (
                 f"INFERENCE FPS: {state.processing_fps:.1f} | PLAYBACK FPS: {playback_val:.1f} | WHATSAPP: {state.whatsapp_status}",
@@ -259,7 +281,7 @@ def render_surveillance_overlay(
             ),
         ]
 
-    panel_w = min(w - 20, 740)
+    panel_w = min(w - 20, 820)
     panel_h = 16 + len(lines) * 22
     if panel_w > 40 and panel_h > 20 and (10 + panel_h) <= h and (10 + panel_w) <= w:
         roi = canvas[10 : 10 + panel_h, 10 : 10 + panel_w]
