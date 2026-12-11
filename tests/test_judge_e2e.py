@@ -120,3 +120,51 @@ def test_judge_demo_three_scenarios_end_to_end_with_node_dispatcher(tmp_path: Pa
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+@pytest.mark.skipif(
+    not ((ROOT / "data/samples/traffic.mp4").exists() and WEIGHTS.exists() and SPATIAL.exists() and TEMPORAL.exists()),
+    reason="Sample normal traffic video or trained models missing",
+)
+def test_normal_traffic_footage_produces_zero_false_positives_and_replay_preserves_incidents(tmp_path: Path) -> None:
+    traffic_vid = ROOT / "data/samples/traffic.mp4"
+    settings = Settings(
+        camera_id="CAM-FP-CHECK",
+        camera_location="Normal Highway",
+        max_fps=20,
+        device="cpu",
+        storage_dir=tmp_path / "storage",
+        incidents_dir=tmp_path / "storage/incidents",
+        snapshots_dir=tmp_path / "storage/snapshots",
+        logs_dir=tmp_path / "storage/logs",
+        test_mode=True,
+    )
+    eng = InferenceEngine(
+        settings=settings,
+        source=str(traffic_vid),
+        headless=True,
+        realtime_playback=False,
+        max_frames=90,
+    )
+    assert eng.run() == 0
+    assert eng.incidents_confirmed == 0
+    assert eng.incident_manager.history == []
+
+    # Verify demo replay request preserves existing incidents without creating duplicates
+    scen = get_scenario_by_key("low", DEFAULT_METADATA_PATH)
+    eng2 = InferenceEngine(
+        settings=settings,
+        source=str(scen.video_path),
+        headless=True,
+        realtime_playback=False,
+        max_frames=105,
+        scenario_spec=scen,
+        evaluation_mode=EvaluationMode.JUDGE_SCENARIO,
+    )
+    assert eng2.run() == 0
+    assert eng2.incidents_confirmed == 1
+    eng2._video_completed = True
+    eng2._request_replay()
+    assert eng2._video_completed is False
+    assert eng2._pending_replay is True
+    assert len(eng2.incident_manager.history) == 1
