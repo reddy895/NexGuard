@@ -14,15 +14,18 @@ from pathlib import Path
 from typing import Callable
 
 from ai_engine.camera import CameraError, parse_source
-from ai_engine.cli_menu import SelectedInput, prompt_input_source
+from ai_engine.cli_menu import MenuExitRequested, SelectedInput, prompt_input_source
 from ai_engine.config import Settings, inspect_hardware, load_settings
+from ai_engine.demo_scenarios import EvaluationMode, get_scenario_by_key
 from ai_engine.display import check_gui_available
 from ai_engine.logging_utils import setup_logging
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="NexGuard 2.0 AI CCTV Surveillance")
+    parser = argparse.ArgumentParser(description="NexGuard 2.0 AI CCTV Surveillance & Judge Demo")
     parser.add_argument("--env", default=None, help="Optional path to .env file")
+    parser.add_argument("--scenario", choices=["low", "moderate", "high"], default=None, help="Bypass menu with built-in judge demo scenario")
+    parser.add_argument("--eval-mode", choices=["judge", "ai"], default=None, help="Evaluation mode: judge (scenario comparison) | ai (raw model predictions)")
     parser.add_argument("--source", default=None, help="Bypass menu with webcam index or RTSP URL")
     parser.add_argument("--video", default=None, help="Bypass menu with uploaded video file path")
     parser.add_argument("--device", default=None, help="Compute device override: auto | cuda | cpu")
@@ -36,17 +39,37 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _resolve_selection(args: argparse.Namespace, settings: Settings) -> SelectedInput:
+    mode_override = EvaluationMode(args.eval_mode) if args.eval_mode else None
+    if args.scenario is not None:
+        scen = get_scenario_by_key(args.scenario)
+        spec = parse_source(str(scen.video_path))
+        return SelectedInput(
+            spec=spec,
+            mode_label=f"JUDGE DEMO ({scen.title})",
+            realtime_playback=not args.fast,
+            scenario_spec=scen,
+            evaluation_mode=mode_override or EvaluationMode.JUDGE_SCENARIO,
+        )
     if args.video is not None:
         spec = parse_source(args.video)
-        return SelectedInput(spec=spec, mode_label="UPLOADED VIDEO", realtime_playback=not args.fast)
+        return SelectedInput(
+            spec=spec,
+            mode_label="UPLOADED VIDEO",
+            realtime_playback=not args.fast,
+            evaluation_mode=mode_override or EvaluationMode.AI_EVALUATION,
+        )
     if args.source is not None:
         spec = parse_source(args.source)
         return SelectedInput(
             spec=spec,
             mode_label="UPLOADED VIDEO" if not spec.is_live else "LIVE CCTV / WEBCAM",
             realtime_playback=(not spec.is_live) and (not args.fast),
+            evaluation_mode=mode_override or EvaluationMode.AI_EVALUATION,
         )
-    selected = prompt_input_source(default_camera_source=settings.camera_source)
+    selected = prompt_input_source(
+        default_camera_source=settings.camera_source,
+        evaluation_mode=mode_override,
+    )
     if args.fast and not selected.spec.is_live:
         selected = dataclasses.replace(selected, realtime_playback=False)
     return selected
@@ -139,6 +162,8 @@ def main(
 
     try:
         selected = _resolve_selection(args, settings)
+    except MenuExitRequested:
+        return 0
     except CameraError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
