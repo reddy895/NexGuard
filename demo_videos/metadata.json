@@ -1,0 +1,89 @@
+{
+  "version": "1.0",
+  "camera_viewpoint": "Overpass 3-lane highway CCTV (1280x720, 30.0 FPS)",
+  "note": "Synthetic OpenCV procedural demo assets for workflow demonstration. Do not claim real-world model accuracy from synthetic videos alone.",
+  "scenarios": {
+    "low": {
+      "scenario_id": "DEMO-LOW-01",
+      "key": "low",
+      "title": "LOW ACCIDENT",
+      "video_path": "low_accident.mp4",
+      "expected_severity": "LOW",
+      "expected_severity_level": 1,
+      "event_interval_sec": [
+        3.2,
+        5.2
+      ],
+      "known_involved_track_ids": [
+        1,
+        2
+      ],
+      "expected_collision_event": "Minor rear-end impact at low closing speed with limited bumper scuff cues.",
+      "footage_type": "synthetic",
+      "source": "NexGuard OpenCV procedural generator (scripts/generate_demo_videos.py)",
+      "license": "Project internal synthetic demo asset (MIT/NexGuard)",
+      "resolution": [
+        1280,
+        720
+      ],
+      "fps": 30.0,
+      "frame_count": 300,
+      "description": "Synthetic minor two-vehicle contact; vehicles halt gently with hazard lights while outer lanes flow."
+    },
+    "moderate": {
+      "scenario_id": "DEMO-MOD-02",
+      "key": "moderate",
+      "title": "MODERATE ACCIDENT",
+      "video_path": "moderate_accident.mp4",
+      "expected_severity": "MODERATE",
+      "expected_severity_level": 2,
+      "event_interval_sec": [
+        3.0,
+        5.2
+      ],
+      "known_involved_track_ids": [
+        1,
+        2
+      ],
+      "expected_collision_event": "Oblique two-vehicle lane-merge collision with post-impact deflection, skid marks, and visible damage cues.",
+      "footage_type": "synthetic",
+      "source": "NexGuard OpenCV procedural generator (scripts/generate_demo_videos.py)",
+      "license": "Project internal synthetic demo asset (MIT/NexGuard)",
+      "resolution": [
+        1280,
+        720
+      ],
+      "fps": 30.0,
+      "frame_count": 300,
+      "description": "Synthetic two-vehicle lane-merge collision with clear post-impact movement and deformation cues."
+    },
+    "high": {
+      "scenario_id": "DEMO-HIGH-03",
+      "key": "high",
+      "title": "HIGH ACCIDENT",
+      "video_path": "high_accident.mp4",
+      "expected_severity": "HIGH",
+      "expected_severity_level": 3,
+      "event_interval_sec": [
+        2.8,
+        5.4
+      ],
+      "known_involved_track_ids": [
+        1,
+        2,
+        3
+      ],
+      "expected_collision_event": "Three-vehicle high-energy collision with overturned vehicle rollover orientation shift and scattered debris.",
+      "footage_type": "synthetic",
+      "source": "NexGuard OpenCV procedural generator (scripts/generate_demo_videos.py)",
+      "license": "Project internal synthetic demo asset (MIT/NexGuard)",
+      "resolution": [
+        1280,
+        720
+      ],
+      "fps": 30.0,
+      "frame_count": 300,
+      "description": "Synthetic severe three-vehicle collision with rollover, skid trajectories, and major damage cues."
+    }
+  }
+}
