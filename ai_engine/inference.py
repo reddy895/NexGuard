@@ -23,7 +23,7 @@ from ai_engine.display import WindowController
 from ai_engine.incident_manager import IncidentLifecycleState, IncidentManager, ManagedIncident
 from ai_engine.overlay import OverlayState, render_surveillance_overlay
 from ai_engine.performance import FpsLimiter, RollingFps, RollingLatency, get_gpu_memory_mb
-from ai_engine.severity import SeverityClassifier
+from ai_engine.severity import SeverityAssessment, SeverityClassifier
 from ai_engine.tracker import ByteTracker, KinematicAssessment, TrackState, assess_kinematics, select_accident_involved_tracks
 
 logger = logging.getLogger(__name__)
@@ -147,6 +147,7 @@ class InferenceEngine:
         self._last_decision: AccidentDecision | None = None
         self._last_raw_frame: np.ndarray | None = None
         self._last_suspected_tracks: set[int] = set()
+        self._last_ai_severity: SeverityAssessment | None = None
 
     def setup(self) -> None:
         self.settings.require_valid()
@@ -437,6 +438,18 @@ class InferenceEngine:
             decision = self.analyzer.analyze(frame, kinematics, vehicle_count=len(tracks))
             self.frames_processed += 1
 
+            # Always record independent AI severity prediction strictly from actual model outputs
+            by_id = {t.track_id: t for t in tracks}
+            ai_involved = [by_id[tid] for tid in decision.involved_track_ids if tid in by_id]
+            self._last_ai_severity = self.severity_classifier.classify(
+                accident_status=decision.accident_status,
+                accident_confidence=decision.combined_confidence,
+                spatial_prob=decision.spatial_prob,
+                temporal_prob=decision.temporal_prob,
+                kinematics=kinematics,
+                involved_tracks=ai_involved,
+            )
+
             # 1. Update persistent incident lifecycle with active/retained tracks
             self.incident_manager.set_potential(decision.accident_status == "SUSPECTED")
             cleared = self.incident_manager.step_tracks(self.tracker.retained_track_ids())
@@ -474,6 +487,8 @@ class InferenceEngine:
             # 3. Assess damage & check severity upgrades on ongoing active accident tracks
             escalations: list[tuple[ManagedIncident, str]] = []
             for inc in self.incident_manager.active_incidents:
+                if inc.is_demo_scenario:
+                    continue
                 if inc is not new_incident:
                     dmg_res = self._assess_incident_damage(frame, tracks, inc, force=False)
                     prev_sev = self._evaluate_incident_severity(inc, tracks, kinematics, decision, dmg_res)
