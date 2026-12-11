@@ -87,23 +87,78 @@ class IncidentStore:
         detail: str = "",
         message_id: str | None = None,
         ack: int | None = None,
+        severity: str | None = None,
+        is_escalation: bool = False,
     ) -> IncidentRecord | None:
         with self._lock:
             record = self.get(incident_id)
             if record is None:
                 return None
+            eff_sev = severity or record.severity
             attempt = DispatchAttempt(
                 attempted_at=datetime.now(timezone.utc).isoformat(),
                 status=status,  # type: ignore[arg-type]
                 detail=detail,
                 message_id=message_id,
                 ack=ack,
+                severity=eff_sev,
+                is_escalation=is_escalation,
             )
             attempts = list(record.dispatch_attempts) + [attempt]
+            disp_sevs = list(record.dispatched_severities)
+            if status in {"sent", "simulated", "duplicate"} and eff_sev not in disp_sevs:
+                disp_sevs.append(eff_sev)
             updated = record.model_copy(
                 update={
-                    "dispatch_status": status,
+                    "dispatch_status": status if not is_escalation else (record.dispatch_status if status == "failed" else status),
                     "dispatch_attempts": attempts,
+                    "dispatched_severities": disp_sevs,
+                }
+            )
+            self._write_record(updated)
+            return updated
+
+    def record_severity_escalation(
+        self,
+        incident_id: str,
+        *,
+        previous_severity: str,
+        severity: str,
+        severity_level: int,
+        severity_confidence: float,
+        damage_assessment: str,
+        damage_confidence: float,
+        recommended_action: str,
+        snapshot_path: str | None = None,
+    ) -> IncidentRecord | None:
+        with self._lock:
+            record = self.get(incident_id)
+            if record is None:
+                return None
+            esc_list = list(record.escalation_history)
+            esc_list.append(
+                {
+                    "previous_severity": previous_severity,
+                    "severity": severity,
+                    "severity_level": severity_level,
+                    "severity_confidence": severity_confidence,
+                    "damage_assessment": damage_assessment,
+                    "damage_confidence": damage_confidence,
+                    "recommended_action": recommended_action,
+                    "snapshot_path": snapshot_path or record.snapshot_path,
+                    "escalated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            updated = record.model_copy(
+                update={
+                    "severity": severity,
+                    "severity_level": severity_level,
+                    "severity_confidence": severity_confidence,
+                    "damage_assessment": damage_assessment,
+                    "damage_confidence": damage_confidence,
+                    "recommended_action": recommended_action,
+                    "snapshot_path": snapshot_path or record.snapshot_path,
+                    "escalation_history": esc_list,
                 }
             )
             self._write_record(updated)

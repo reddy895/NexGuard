@@ -50,7 +50,14 @@ class WhatsAppIpcClient:
         except Exception as exc:
             return {"status": "unreachable", "ready": False, "whatsapp_state": "disconnected", "error": str(exc)}
 
-    def dispatch_incident(self, record: IncidentRecord) -> DispatchOutcome:
+    def dispatch_incident(
+        self,
+        record: IncidentRecord,
+        *,
+        is_escalation: bool = False,
+        previous_severity: str | None = None,
+        dispatch_key: str | None = None,
+    ) -> DispatchOutcome:
         """Send an incident + snapshot image to Node.js WhatsApp dispatcher with retries."""
         url = f"{self.base_url}/dispatch"
         headers = {"X-API-Key": self.api_key}
@@ -61,9 +68,19 @@ class WhatsAppIpcClient:
             "camera_location": record.camera_location,
             "confidence": str(record.confidence),
             "damage_assessment": record.damage_assessment,
+            "damage_confidence": str(record.damage_confidence),
+            "severity": record.severity,
+            "severity_level": str(record.severity_level),
+            "severity_confidence": str(record.severity_confidence),
+            "recommended_action": record.recommended_action,
             "vehicle_track_id": track_str,
             "timestamp": record.timestamp,
+            "is_escalation": "true" if is_escalation else "false",
         }
+        if previous_severity:
+            form_data["previous_severity"] = previous_severity
+        if dispatch_key:
+            form_data["dispatch_key"] = dispatch_key
 
         snap_path = Path(record.snapshot_path)
         last_error = "Unknown dispatch failure"

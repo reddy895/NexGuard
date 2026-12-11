@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -17,6 +17,11 @@ class IncidentCreate(BaseModel):
     motion_state: str = "COLLISION_CUE"
     involved_track_ids: list[int] = Field(default_factory=list)
     damage_assessment: str = "UNKNOWN"
+    damage_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    severity: str = "UNKNOWN"
+    severity_level: int = Field(default=0, ge=0, le=4)
+    severity_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    recommended_action: str = ""
     snapshot_path: str
     timestamp: str
 
@@ -27,6 +32,8 @@ class DispatchAttempt(BaseModel):
     detail: str = ""
     message_id: str | None = None
     ack: int | None = None
+    severity: str | None = None
+    is_escalation: bool = False
 
 
 class IncidentRecord(IncidentCreate):
@@ -34,6 +41,8 @@ class IncidentRecord(IncidentCreate):
     created_at: str
     dispatch_status: Literal["pending", "sent", "simulated", "failed", "duplicate"] = "pending"
     dispatch_attempts: list[DispatchAttempt] = Field(default_factory=list)
+    dispatched_severities: list[str] = Field(default_factory=list)
+    escalation_history: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class HealthStatus(BaseModel):

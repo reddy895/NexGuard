@@ -2,19 +2,33 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import queue
 import threading
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
 from ai_engine.config import Settings
+from ai_engine.severity import severity_priority, severity_rank
 from backend.schemas.incident import IncidentCreate, IncidentRecord
 from backend.services.incident_store import IncidentStore
 from backend.services.whatsapp_client import WhatsAppIpcClient
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(order=True)
+class _QueuedDispatch:
+    priority: int
+    seq: int
+    incident_id: str = field(compare=False)
+    is_escalation: bool = field(default=False, compare=False)
+    previous_severity: str | None = field(default=None, compare=False)
+    target_severity: str | None = field(default=None, compare=False)
+    dispatch_key: str | None = field(default=None, compare=False)
 
 
 class AlertBridge:
@@ -40,7 +54,10 @@ class AlertBridge:
             retries=settings.dispatch_retries,
         )
         self.max_retry_attempts = max(1, max_retry_attempts)
-        self._dispatch_queue: queue.Queue[str] = queue.Queue(maxsize=128)
+        self._dispatch_queue: queue.PriorityQueue[_QueuedDispatch] = queue.PriorityQueue(maxsize=128)
+        self._seq_counter = itertools.count()
+        self._pending_escalations: dict[str, _QueuedDispatch] = {}
+        self._in_flight_incidents: set[str] = set()
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
         self._last_health_at = 0.0
@@ -120,30 +137,99 @@ class AlertBridge:
         return rec.dispatch_status if rec is not None else None
 
     def submit_incident(self, payload: dict[str, Any]) -> IncidentRecord:
-        """Persist incident immediately and queue async dispatch to WhatsApp IPC."""
+        """Persist incident immediately and queue priority async dispatch to WhatsApp IPC."""
         inc_in = IncidentCreate(**payload)
         record, created = self.store.create_or_dedup(inc_in)
         if created:
+            item = _QueuedDispatch(
+                priority=severity_priority(record.severity),
+                seq=next(self._seq_counter),
+                incident_id=record.incident_id,
+                target_severity=record.severity,
+            )
             try:
-                self._dispatch_queue.put_nowait(record.incident_id)
+                self._dispatch_queue.put_nowait(item)
             except queue.Full:
                 logger.warning("Alert dispatch queue full; %s saved on disk for retry", record.incident_id)
         return record
 
+    def submit_escalation(self, incident_id: str, payload: dict[str, Any]) -> IncidentRecord | None:
+        """Persist severity escalation and queue exactly one high-priority escalation message per tier."""
+        previous_severity = str(payload.get("previous_severity") or "MODERATE").upper()
+        target_severity = str(payload.get("severity") or "CRITICAL").upper()
+        dispatch_key = f"{incident_id}:ESCALATION:{target_severity}"
+
+        rec = self.store.get(incident_id)
+        if rec is None:
+            return None
+        if target_severity in rec.dispatched_severities or dispatch_key in self._pending_escalations:
+            return rec
+
+        with self._lock:
+            in_flight = incident_id in self._in_flight_incidents
+        initial_already_sent = (
+            rec.dispatch_status in {"sent", "simulated", "duplicate"}
+            or bool(rec.dispatched_severities)
+            or in_flight
+        )
+        updated = self.store.record_severity_escalation(
+            incident_id,
+            previous_severity=previous_severity,
+            severity=target_severity,
+            severity_level=int(payload.get("severity_level", 4)),
+            severity_confidence=float(payload.get("severity_confidence", 0.0)),
+            damage_assessment=str(payload.get("damage_assessment", rec.damage_assessment)),
+            damage_confidence=float(payload.get("damage_confidence", rec.damage_confidence)),
+            recommended_action=str(payload.get("recommended_action", rec.recommended_action)),
+            snapshot_path=str(payload.get("snapshot_path")) if payload.get("snapshot_path") else None,
+        )
+        # If initial alert hasn't left yet, upgrading stored severity avoids sending two alerts at once.
+        if not initial_already_sent:
+            return updated or rec
+        item = _QueuedDispatch(
+            priority=max(0, severity_priority(target_severity) - 1),
+            seq=next(self._seq_counter),
+            incident_id=incident_id,
+            is_escalation=True,
+            previous_severity=previous_severity,
+            target_severity=target_severity,
+            dispatch_key=dispatch_key,
+        )
+        self._pending_escalations[dispatch_key] = item
+        try:
+            self._dispatch_queue.put_nowait(item)
+        except queue.Full:
+            logger.warning("Alert queue full for escalation %s", dispatch_key)
+        return updated or rec
+
     def process_once(self, retry_pending: bool = True, ignore_backoff: bool = True) -> int:
-        """Process queued incident dispatches (and optional pending retries). Returns count handled."""
+        """Process queued incident dispatches (HIGH/CRITICAL first) and pending retries. Returns count handled."""
         handled = 0
         while not self._dispatch_queue.empty():
             try:
-                inc_id = self._dispatch_queue.get_nowait()
+                item = self._dispatch_queue.get_nowait()
             except queue.Empty:
                 break
-            self._dispatch_id(inc_id)
+            self._dispatch_item(item)
             handled += 1
 
         if retry_pending:
             now = time.monotonic()
-            for rec in self.store.list_pending_or_failed():
+            for dispatch_key, esc_item in list(self._pending_escalations.items()):
+                if self._stop.is_set():
+                    break
+                if not ignore_backoff:
+                    attempts, next_at = self._retry_backoff.get(dispatch_key, (0, 0.0))
+                    if attempts >= self.max_retry_attempts or now < next_at:
+                        continue
+                self._dispatch_item(esc_item)
+                handled += 1
+
+            pending_recs = sorted(
+                self.store.list_pending_or_failed(),
+                key=lambda r: (severity_priority(r.severity), r.created_at),
+            )
+            for rec in pending_recs:
                 if self._stop.is_set():
                     break
                 if not ignore_backoff:
@@ -154,18 +240,73 @@ class AlertBridge:
                 handled += 1
         return handled
 
+    def _dispatch_item(self, item: _QueuedDispatch) -> None:
+        if item.is_escalation:
+            record = self.store.get(item.incident_id)
+            if record is None:
+                self._pending_escalations.pop(item.dispatch_key or "", None)
+                return
+            if item.target_severity and (
+                item.target_severity in record.dispatched_severities
+                or severity_rank(item.target_severity) < severity_rank(record.severity)
+            ):
+                # Skip superseded or already-dispatched intermediate escalations
+                self._pending_escalations.pop(item.dispatch_key or "", None)
+                return
+            outcome = self.client.dispatch_incident(
+                record,
+                is_escalation=True,
+                previous_severity=item.previous_severity,
+                dispatch_key=item.dispatch_key,
+            )
+            self.store.record_dispatch_attempt(
+                item.incident_id,
+                status=outcome.status,
+                detail=outcome.detail,
+                message_id=outcome.message_id,
+                ack=outcome.ack,
+                severity=item.target_severity,
+                is_escalation=True,
+            )
+            key = item.dispatch_key or item.incident_id
+            if outcome.status in {"sent", "simulated", "duplicate"}:
+                self._pending_escalations.pop(key, None)
+                self._retry_backoff.pop(key, None)
+            else:
+                prev_attempts, _ = self._retry_backoff.get(key, (0, 0.0))
+                attempts = prev_attempts + 1
+                delay = min(30.0, float(self.settings.retry_interval_seconds) * (2 ** min(prev_attempts, 3)))
+                self._retry_backoff[key] = (attempts, time.monotonic() + delay)
+            logger.info(
+                "Escalation dispatch for %s (%s -> %s) -> status=%s (%s)",
+                item.incident_id,
+                item.previous_severity,
+                item.target_severity,
+                outcome.status,
+                outcome.detail,
+            )
+            return
+        self._dispatch_id(item.incident_id)
+
     def _dispatch_id(self, incident_id: str) -> None:
         record = self.store.get(incident_id)
         if record is None or record.dispatch_status in {"sent", "simulated", "duplicate"}:
             self._retry_backoff.pop(incident_id, None)
             return
-        outcome = self.client.dispatch_incident(record)
+        with self._lock:
+            self._in_flight_incidents.add(incident_id)
+        try:
+            outcome = self.client.dispatch_incident(record)
+        finally:
+            with self._lock:
+                self._in_flight_incidents.discard(incident_id)
         self.store.record_dispatch_attempt(
             incident_id,
             status=outcome.status,
             detail=outcome.detail,
             message_id=outcome.message_id,
             ack=outcome.ack,
+            severity=record.severity,
         )
         if outcome.status in {"sent", "simulated", "duplicate"}:
             self._retry_backoff.pop(incident_id, None)
@@ -190,13 +331,24 @@ class AlertBridge:
                 self._last_health_at = now
 
             try:
-                inc_id = self._dispatch_queue.get(timeout=0.4)
-                self._dispatch_id(inc_id)
+                item = self._dispatch_queue.get(timeout=0.4)
+                self._dispatch_item(item)
             except queue.Empty:
                 pass
 
             now = time.monotonic()
-            for rec in self.store.list_pending_or_failed():
+            for dispatch_key, esc_item in list(self._pending_escalations.items()):
+                if self._stop.is_set():
+                    break
+                attempts, next_at = self._retry_backoff.get(dispatch_key, (0, 0.0))
+                if attempts < self.max_retry_attempts and now >= next_at:
+                    self._dispatch_item(esc_item)
+
+            pending_recs = sorted(
+                self.store.list_pending_or_failed(),
+                key=lambda r: (severity_priority(r.severity), r.created_at),
+            )
+            for rec in pending_recs:
                 if self._stop.is_set():
                     break
                 attempts, next_at = self._retry_backoff.get(rec.incident_id, (0, 0.0))
