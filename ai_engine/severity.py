@@ -145,6 +145,17 @@ class SeverityAssessment:
     recommended_action: str
     factors: dict[str, Any] = field(default_factory=dict)
 
+    def confidence_breakdown(self) -> dict[str, float]:
+        """Return strictly separated accident, damage, and severity confidences."""
+        return {
+            "accident_confidence": self.accident_confidence,
+            "damage_confidence": self.damage_confidence,
+            "severity_confidence": self.severity_confidence,
+        }
+
+    def is_determined(self) -> bool:
+        return self.level not in {SeverityLevel.UNKNOWN, SeverityLevel.SUSPECTED}
+
 
 class SeverityClassifier:
     """Classifies confirmed accidents into Levels 1-4 (LOW..CRITICAL) or UNKNOWN/SUSPECTED."""
