@@ -101,6 +101,8 @@ def run_surveillance_session(
                 max_frames=max_frames,
                 start_fullscreen=use_fs,
                 alert_bridge=bridge,
+                scenario_spec=current.scenario_spec,
+                evaluation_mode=current.evaluation_mode,
             )
             rc = engine.run()
             if engine.next_action == "select_new" and not headless:
