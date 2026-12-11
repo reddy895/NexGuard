@@ -22,7 +22,8 @@ from ai_engine.display import WindowController
 from ai_engine.incident_manager import IncidentLifecycleState, IncidentManager, ManagedIncident
 from ai_engine.overlay import OverlayState, render_surveillance_overlay
 from ai_engine.performance import FpsLimiter, RollingFps, RollingLatency, get_gpu_memory_mb
-from ai_engine.tracker import ByteTracker, TrackState, assess_kinematics, select_accident_involved_tracks
+from ai_engine.severity import SeverityClassifier
+from ai_engine.tracker import ByteTracker, KinematicAssessment, TrackState, assess_kinematics, select_accident_involved_tracks
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,7 @@ class InferenceEngine:
         tracker: ByteTracker | None = None,
         analyzer: AccidentAnalyzer | None = None,
         damage_assessor: DamageAssessor | None = None,
+        severity_classifier: SeverityClassifier | None = None,
         incident_manager: IncidentManager | None = None,
         alert_bridge: Any = None,
         on_incident: Callable[[dict[str, Any]], str | None] | None = None,
@@ -99,6 +101,7 @@ class InferenceEngine:
             device=settings.resolved_device(),
             assess_interval_frames=settings.damage_assess_interval_frames,
         )
+        self.severity_classifier = severity_classifier or SeverityClassifier()
         self.incident_manager = incident_manager or IncidentManager(
             incident_cooldown_seconds=settings.alert_cooldown_seconds,
         )
@@ -337,7 +340,7 @@ class InferenceEngine:
         tracks: list[TrackState],
         inc: ManagedIncident,
         force: bool = False,
-    ) -> None:
+    ):
         by_id = {t.track_id: t for t in tracks}
         best_result = None
         severity_rank = {
@@ -366,7 +369,46 @@ class InferenceEngine:
                 inc.incident_id,
                 assessment=best_result.assessment,
                 overlay_status=best_result.overlay_status,
+                damage_confidence=best_result.confidence,
             )
+        return best_result
+
+    def _evaluate_incident_severity(
+        self,
+        inc: ManagedIncident,
+        tracks: list[TrackState],
+        kinematics: KinematicAssessment,
+        decision: AccidentDecision,
+        damage_result: Any = None,
+    ) -> str | None:
+        by_id = {t.track_id: t for t in tracks}
+        involved_objs = [by_id[tid] for tid in sorted(inc.involved_track_ids) if tid in by_id]
+        inc.peak_kinematic_score = max(inc.peak_kinematic_score, float(kinematics.collision_score), float(decision.kinematic_score))
+        inc.peak_deceleration = max(inc.peak_deceleration, max((t.deceleration for t in involved_objs), default=0.0))
+        inc.peak_heading_deg = max(inc.peak_heading_deg, max((t.heading_change_deg for t in involved_objs), default=0.0))
+        cur_roll = sum(
+            1
+            for t in involved_objs
+            if t.aspect_change >= self.severity_classifier.config.rollover_aspect_thresh
+            and t.heading_change_deg >= self.severity_classifier.config.rollover_heading_thresh_deg
+        )
+        inc.peak_rollover_count = max(inc.peak_rollover_count, cur_roll)
+
+        sev = self.severity_classifier.classify(
+            accident_status="CONFIRMED",
+            accident_confidence=max(inc.confidence, decision.combined_confidence),
+            spatial_prob=decision.spatial_prob,
+            temporal_prob=decision.temporal_prob,
+            kinematics=kinematics,
+            involved_tracks=involved_objs,
+            damage_result=damage_result,
+            damage_assessment_override=inc.damage_assessment,
+            peak_kinematic_score=inc.peak_kinematic_score,
+            peak_deceleration_override=inc.peak_deceleration,
+            peak_heading_override=inc.peak_heading_deg,
+            peak_rollover_count=inc.peak_rollover_count,
+        )
+        return self.incident_manager.update_severity(inc.incident_id, sev)
 
     def _sync_bridge_statuses(self) -> None:
         if self.alert_bridge is None:
@@ -416,12 +458,17 @@ class InferenceEngine:
                     if is_new:
                         new_incident = inc
                         self.active_incident_id = inc.incident_id
-                        self._assess_incident_damage(frame, tracks, inc, force=True)
+                        dmg_res = self._assess_incident_damage(frame, tracks, inc, force=True)
+                        self._evaluate_incident_severity(inc, tracks, kinematics, decision, dmg_res)
 
-            # 3. Assess damage on ongoing active accident tracks (throttled per track_id)
+            # 3. Assess damage & check severity upgrades on ongoing active accident tracks
+            escalations: list[tuple[ManagedIncident, str]] = []
             for inc in self.incident_manager.active_incidents:
                 if inc is not new_incident:
-                    self._assess_incident_damage(frame, tracks, inc, force=False)
+                    dmg_res = self._assess_incident_damage(frame, tracks, inc, force=False)
+                    prev_sev = self._evaluate_incident_severity(inc, tracks, kinematics, decision, dmg_res)
+                    if prev_sev is not None:
+                        escalations.append((inc, prev_sev))
 
             self._sync_bridge_statuses()
             self.latency_meter.add((time.monotonic() - t0) * 1000.0)
@@ -435,9 +482,13 @@ class InferenceEngine:
             self._last_decision = decision
             rendered = render_surveillance_overlay(frame, tracks, decision, self._overlay_state(paused=self._paused))
 
-            # 4. Immediate snapshot & non-blocking WhatsApp dispatch on newly confirmed incident
+            # 4. Immediate snapshot & non-blocking WhatsApp dispatch on newly confirmed incident or escalation
             if new_incident is not None:
                 self._dispatch_new_incident(rendered, new_incident, decision)
+                rendered = render_surveillance_overlay(frame, tracks, decision, self._overlay_state(paused=self._paused))
+
+            for esc_inc, prev_sev in escalations:
+                self._dispatch_escalation(rendered, esc_inc, decision, previous_severity=prev_sev)
                 rendered = render_surveillance_overlay(frame, tracks, decision, self._overlay_state(paused=self._paused))
 
             self._last_rendered_frame = rendered
@@ -489,28 +540,79 @@ class InferenceEngine:
             "motion_state": decision.motion_state,
             "involved_track_ids": sorted(inc.involved_track_ids),
             "damage_assessment": inc.damage_assessment,
+            "damage_confidence": inc.damage_confidence,
+            "severity": inc.severity,
+            "severity_level": inc.severity_level,
+            "severity_confidence": inc.severity_confidence,
+            "recommended_action": inc.recommended_action,
             "snapshot_path": str(snap_path),
             "timestamp": inc.created_at,
         }
         if self.alert_bridge is not None:
             record = self.alert_bridge.submit_incident(payload)
             self.incident_manager.reassign_incident_id(inc.incident_id, record.incident_id)
-            self.incident_manager.mark_alert_queued(record.incident_id, str(snap_path))
+            self.incident_manager.mark_alert_queued(record.incident_id, str(snap_path), severity=inc.severity)
             self.active_incident_id = record.incident_id
         elif self._on_incident is not None:
             official_id = self._on_incident(payload)
             if official_id:
                 self.incident_manager.reassign_incident_id(inc.incident_id, official_id)
                 self.active_incident_id = official_id
-            self.incident_manager.mark_alert_queued(self.active_incident_id or inc.incident_id, str(snap_path))
+            self.incident_manager.mark_alert_queued(self.active_incident_id or inc.incident_id, str(snap_path), severity=inc.severity)
         else:
-            self.incident_manager.mark_alert_queued(inc.incident_id, str(snap_path))
+            self.incident_manager.mark_alert_queued(inc.incident_id, str(snap_path), severity=inc.severity)
 
         logger.warning(
-            "Accident CONFIRMED (incident=%s, tracks=%s, confidence=%.2f, damage=%s, snapshot=%s)",
+            "Accident CONFIRMED (incident=%s, severity=%s, tracks=%s, confidence=%.2f, sev_conf=%.2f, damage=%s, snapshot=%s)",
             self.active_incident_id or inc.incident_id,
+            inc.severity_display,
             inc.formatted_track_ids(),
             inc.confidence,
+            inc.severity_confidence,
+            inc.damage_assessment,
+            snap_path,
+        )
+
+    def _dispatch_escalation(
+        self,
+        annotated_frame: np.ndarray,
+        inc: ManagedIncident,
+        decision: AccidentDecision,
+        previous_severity: str,
+    ) -> None:
+        snap_path = self._save_snapshot(annotated_frame, prefix=f"{self.settings.camera_id}_{inc.incident_id}_esc")
+        payload = {
+            "incident_id": inc.incident_id,
+            "camera_id": self.settings.camera_id,
+            "camera_location": self.settings.camera_location,
+            "confidence": inc.confidence,
+            "spatial_prob": decision.spatial_prob,
+            "temporal_prob": decision.temporal_prob,
+            "kinematic_score": decision.kinematic_score,
+            "motion_state": decision.motion_state,
+            "involved_track_ids": sorted(inc.involved_track_ids),
+            "damage_assessment": inc.damage_assessment,
+            "damage_confidence": inc.damage_confidence,
+            "severity": inc.severity,
+            "severity_level": inc.severity_level,
+            "severity_confidence": inc.severity_confidence,
+            "recommended_action": inc.recommended_action,
+            "previous_severity": previous_severity,
+            "is_escalation": True,
+            "dispatch_key": f"{inc.incident_id}:ESCALATION:{inc.severity}",
+            "snapshot_path": str(snap_path),
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        if self.alert_bridge is not None:
+            self.alert_bridge.submit_escalation(inc.incident_id, payload)
+        elif self._on_incident is not None:
+            self._on_incident(payload)
+        logger.warning(
+            "Incident SEVERITY ESCALATED (%s: %s -> %s, sev_conf=%.2f, damage=%s, snapshot=%s)",
+            inc.incident_id,
+            previous_severity,
+            inc.severity,
+            inc.severity_confidence,
             inc.damage_assessment,
             snap_path,
         )

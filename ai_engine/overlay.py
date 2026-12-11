@@ -37,6 +37,20 @@ class OverlayState:
     progress_text: str = ""
 
 
+SEVERITY_BGR_COLORS: dict[str, tuple[int, int, int]] = {
+    "LOW": (60, 220, 80),        # Green
+    "MODERATE": (0, 230, 255),   # Yellow
+    "HIGH": (0, 140, 255),       # Orange
+    "CRITICAL": (0, 0, 255),     # Red
+    "SUSPECTED": (165, 170, 180),
+    "UNKNOWN": (165, 170, 180),  # Grey
+}
+
+
+def severity_bgr_color(level: str | None) -> tuple[int, int, int]:
+    return SEVERITY_BGR_COLORS.get(str(level or "UNKNOWN").upper(), SEVERITY_BGR_COLORS["UNKNOWN"])
+
+
 def _draw_accident_vehicle(canvas: np.ndarray, tr: TrackState, inc: ManagedIncident) -> None:
     h, w = canvas.shape[:2]
     x1 = max(0, min(w - 1, int(round(tr.bbox[0]))))
@@ -67,6 +81,7 @@ def _draw_accident_vehicle(canvas: np.ndarray, tr: TrackState, inc: ManagedIncid
         "ACCIDENT INVOLVED",
         f"TRACK ID: {tr.track_id:02d}",
         f"INCIDENT: {inc.incident_id}",
+        f"SEVERITY: {inc.severity_display}",
         f"DAMAGE: {dmg_text}",
         f"CONFIDENCE: {int(round(inc.confidence * 100))}%",
     ]
@@ -170,6 +185,12 @@ def render_surveillance_overlay(
     )
 
     inc_label = state.primary_incident.incident_id if state.primary_incident is not None else "NONE"
+    sev_key = state.primary_incident.severity if state.primary_incident is not None else ("SUSPECTED" if suspected_tracks else "UNKNOWN")
+    sev_disp = state.primary_incident.severity_display if state.primary_incident is not None else ("SUSPECTED" if suspected_tracks else "NONE")
+    sev_conf = int(round((state.primary_incident.severity_confidence if state.primary_incident is not None else 0.0) * 100))
+    dmg_disp = state.primary_incident.damage_assessment if state.primary_incident is not None else "NONE"
+    sev_color = severity_bgr_color(sev_key)
+
     acc_status_label = "CONFIRMED" if (is_alert or involved_tracks) else ("SUSPECTED" if suspected_tracks else "NORMAL")
     playback_val = state.playback_fps if state.playback_fps > 0.0 else state.source_fps
 
@@ -180,12 +201,19 @@ def render_surveillance_overlay(
     else:
         header_line = f"CAMERA: {state.camera_id} ({cam_status}) | {state.camera_location}"
 
+    sev_line = (
+        f"SEVERITY: {sev_disp} (CONF: {sev_conf}%) | DAMAGE: {dmg_disp}"
+        if state.primary_incident is not None
+        else f"SEVERITY: {sev_disp} | DAMAGE: {dmg_disp}"
+    )
+
     lines: list[tuple[str, tuple[int, int, int]]] = [
         (header_line, (235, 235, 235)),
         (
             f"ACCIDENT STATUS: {acc_status_label} | INCIDENT: {inc_label} | DISPATCH: {state.dispatch_status}",
             (0, 110, 255) if is_alert else ((0, 200, 255) if suspected_tracks else (180, 220, 200)),
         ),
+        (sev_line, sev_color),
         (
             f"TRACKED VEHICLES: {len(tracks)} | NORMAL: {len(normal_tracks)} | SUSPECTED: {len(suspected_tracks)} | CONFIRMED: {len(involved_tracks)}",
             (225, 230, 235),
