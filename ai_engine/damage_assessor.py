@@ -162,3 +162,9 @@ class DamageAssessor:
         )
         self._cache[track_id] = (frame_index, res)
         return res
+
+    def describe_damage_source(self) -> str:
+        """Report transparently whether damage classification uses a trained model or UNKNOWN fallback."""
+        if self._model is not None and self.model_path is not None:
+            return f"trained_model:{self.model_path.name}"
+        return "UNKNOWN (no trained vehicle_damage checkpoint loaded)"
