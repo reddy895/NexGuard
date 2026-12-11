@@ -65,6 +65,8 @@ class IncidentStore:
                 if same_tracks:
                     existing = self.get(prev_id)
                     if existing is not None:
+                        if payload.scenario_id and existing.scenario_id != payload.scenario_id:
+                            continue
                         return existing, False
 
             inc_id = self._next_incident_id()
