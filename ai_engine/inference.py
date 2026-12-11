@@ -17,6 +17,7 @@ from ai_engine.accident_analyzer import AccidentAnalyzer, AccidentDecision
 from ai_engine.camera import BoundedFrameBuffer, VideoSource
 from ai_engine.config import Settings, format_international_phone
 from ai_engine.damage_assessor import DamageAssessor
+from ai_engine.demo_scenarios import EvaluationMode, ScenarioSpec
 from ai_engine.detector import VehicleDetector
 from ai_engine.display import WindowController
 from ai_engine.incident_manager import IncidentLifecycleState, IncidentManager, ManagedIncident
@@ -65,12 +66,16 @@ class InferenceEngine:
         alert_bridge: Any = None,
         on_incident: Callable[[dict[str, Any]], str | None] | None = None,
         whatsapp_status_fn: Callable[[], str] | None = None,
+        scenario_spec: ScenarioSpec | None = None,
+        evaluation_mode: EvaluationMode = EvaluationMode.AI_EVALUATION,
     ) -> None:
         self.settings = settings
         self.source_arg = source if source is not None else settings.camera_source
         self.headless = headless
         self.realtime_playback = realtime_playback
         self.max_frames = max_frames
+        self.scenario_spec = scenario_spec
+        self.evaluation_mode = evaluation_mode
 
         self.camera = camera or VideoSource(
             self.source_arg,
@@ -332,6 +337,11 @@ class InferenceEngine:
                 is_video_upload=not self.camera.spec.is_live,
                 video_completed=self._video_completed,
                 progress_text=self._progress_label(),
+                evaluation_mode=self.evaluation_mode.value,
+                scenario_label=self.scenario_spec.title if self.scenario_spec is not None else None,
+                expected_severity=self.scenario_spec.expected_severity if self.scenario_spec is not None else None,
+                ai_prediction_status=self._last_decision.accident_status if self._last_decision is not None else "NONE",
+                ai_confidence=self._last_decision.combined_confidence if self._last_decision is not None else 0.0,
             )
 
     def _assess_incident_damage(
@@ -754,7 +764,8 @@ class InferenceEngine:
         self._start_pipeline_threads(async_ai=async_ai)
 
         if not self.headless:
-            self.window.open()
+            subtitle = self.scenario_spec.title if self.scenario_spec is not None else None
+            self.window.open(subtitle=subtitle)
 
         target_playback_fps = self.camera.source_fps if self.camera.source_fps > 0.5 else float(self.settings.max_fps)
 
