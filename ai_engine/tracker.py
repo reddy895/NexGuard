@@ -54,6 +54,9 @@ class KinematicAssessment:
     involved_track_ids: tuple[int, ...]
     suspected_track_ids: tuple[int, ...] = ()
     has_post_impact_anomaly: bool = False
+    max_heading_change_deg: float = 0.0
+    max_aspect_change: float = 0.0
+    post_collision_stopped_count: int = 0
 
 
 def _bbox_aspect_ratio(bbox: tuple[float, float, float, float]) -> float:
@@ -325,6 +328,10 @@ def assess_kinematics(
     else:
         state = "NORMAL"
 
+    max_head = max((t.heading_change_deg for t in tracks), default=0.0)
+    max_ar = max((t.aspect_change for t in tracks), default=0.0)
+    stopped_after = sum(1 for t in tracks if t.track_id in involved and t.prev_speed >= 0.012 and t.speed <= 0.004)
+
     return KinematicAssessment(
         motion_state=state,
         collision_score=round(best_pair_score, 4),
@@ -333,6 +340,9 @@ def assess_kinematics(
         involved_track_ids=tuple(sorted(involved)),
         suspected_track_ids=tuple(sorted(suspected)),
         has_post_impact_anomaly=post_impact_anomaly,
+        max_heading_change_deg=round(max_head, 2),
+        max_aspect_change=round(max_ar, 4),
+        post_collision_stopped_count=stopped_after,
     )
 
 
