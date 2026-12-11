@@ -177,6 +177,12 @@ class VideoSource:
             self.duration_seconds,
         )
 
+    @property
+    def current_timestamp_sec(self) -> float:
+        """Elapsed playback timestamp in seconds for uploaded videos based on read frames."""
+        fps = self.source_fps if self.source_fps > 0.5 else 30.0
+        return float(self.current_frame_index) / float(fps)
+
     def _resize_if_needed(self, frame: np.ndarray) -> np.ndarray:
         if self.width <= 0 or self.height <= 0:
             return frame
