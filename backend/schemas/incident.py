@@ -22,6 +22,9 @@ class IncidentCreate(BaseModel):
     severity_level: int = Field(default=0, ge=0, le=4)
     severity_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     recommended_action: str = ""
+    is_demo_scenario: bool = False
+    scenario_id: str | None = None
+    footage_type: str = "real"
     snapshot_path: str
     timestamp: str
 

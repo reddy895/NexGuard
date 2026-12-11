@@ -76,7 +76,11 @@ class WhatsAppIpcClient:
             "vehicle_track_id": track_str,
             "timestamp": record.timestamp,
             "is_escalation": "true" if is_escalation else "false",
+            "is_demo_scenario": "true" if record.is_demo_scenario else "false",
+            "footage_type": record.footage_type,
         }
+        if record.scenario_id:
+            form_data["scenario_id"] = record.scenario_id
         if previous_severity:
             form_data["previous_severity"] = previous_severity
         if dispatch_key:

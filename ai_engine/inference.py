@@ -621,6 +621,9 @@ class InferenceEngine:
             "severity_level": inc.severity_level,
             "severity_confidence": inc.severity_confidence,
             "recommended_action": inc.recommended_action,
+            "is_demo_scenario": inc.is_demo_scenario,
+            "scenario_id": inc.scenario_id,
+            "footage_type": self.scenario_spec.footage_type if self.scenario_spec is not None else "real",
             "snapshot_path": str(snap_path),
             "timestamp": inc.created_at,
         }
