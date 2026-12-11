@@ -102,6 +102,7 @@ class WindowController:
     """Manages large maximized OpenCV window, fullscreen toggle [F], and viewport sizing."""
 
     def __init__(self, window_name: str, start_fullscreen: bool = False) -> None:
+        self.base_window_name = window_name
         self.window_name = window_name
         self.screen_w, self.screen_h = get_screen_resolution()
         self.normal_w = max(960, int(self.screen_w * 0.92))
@@ -109,10 +110,22 @@ class WindowController:
         self.fullscreen = start_fullscreen
         self._opened = False
 
-    def open(self) -> None:
+    def open(self, subtitle: str | None = None) -> None:
         cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
+        if subtitle and hasattr(cv2, "setWindowTitle"):
+            try:
+                cv2.setWindowTitle(self.window_name, f"{self.base_window_name} — {subtitle}")
+            except Exception:
+                pass
         self._opened = True
         self._apply_mode()
+
+    def ensure_maximized_or_fullscreen(self) -> None:
+        """Apply fullscreen if configured or resize smoothly to 92% screen geometry preserving aspect."""
+        if not self._opened:
+            self.open()
+        else:
+            self._apply_mode()
 
     def _apply_mode(self) -> None:
         if not self._opened:
