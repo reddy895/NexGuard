@@ -1,0 +1,54 @@
+# NexGuard 2.0 — Judge Demonstration Mode Guide
+
+## Quick Start (Two Terminals)
+
+### Terminal 1 — WhatsApp Dispatcher Backend
+
+```bash
+npm run backend
+```
+
+For synthetic Judge Demo runs, the dispatcher defaults safely to `WHATSAPP_DEMO_ALLOW_LIVE=false`, logging demo incidents to `storage/logs/whatsapp_dispatch.jsonl` with `[JUDGE DEMO]` headers without sending unsolicited emergency messages. To route Judge Demo drills to an authorized test phone, set:
+
+```bash
+WHATSAPP_DEMO_ALLOW_LIVE=true
+# or specify WHATSAPP_DEMO_TARGET=9591152862
+```
+
+### Terminal 2 — Interactive Judge Demo Menu
+
+```bash
+python main.py
+```
+
+Menu options:
+
+- `[1] LOW ACCIDENT` — Auto-loads `demo_videos/low_accident.mp4` in fullscreen Judge Demo mode.
+- `[2] MODERATE ACCIDENT` — Auto-loads `demo_videos/moderate_accident.mp4` in fullscreen Judge Demo mode.
+- `[3] HIGH ACCIDENT` — Auto-loads `demo_videos/high_accident.mp4` in fullscreen Judge Demo mode.
+- `[4] LIVE CCTV` — Prompts for camera index (`0`) or RTSP URL in AI Evaluation mode.
+- `[5] UPLOAD VIDEO` — Opens graphical file picker (with terminal path fallback).
+- `[6] EXIT` — Exits cleanly.
+
+Direct CLI shortcuts:
+
+```bash
+python main.py --scenario moderate
+python main.py --scenario high --eval-mode ai
+python main.py --video data/samples/traffic.mp4
+```
+
+## OpenCV Fullscreen Controls
+
+- `SPACE` / `P`: Pause or resume playback
+- `F`: Toggle fullscreen / windowed mode
+- `LEFT` / `RIGHT`: Seek `-5s` / `+5s` in uploaded or demo videos
+- `S`: Save manual snapshot
+- `R`: Reset tracking (or Replay after video completion while preserving saved incidents)
+- `N`: Return to scenario/video selection after video completion
+- `Q`: Quit cleanly
+
+## AI Evaluation vs. Judge Scenario Mode
+
+- **AI Evaluation (`--eval-mode ai`)**: Runs YOLOv8n + ByteTrack + Spatial/Temporal GRU + SeverityClassifier with zero metadata injection. Displays strictly what the trained models predict.
+- **Judge Scenario (`--eval-mode judge`, default for `[1]..[3]`)**: Runs the same loaded AI models concurrently (`<= 20 FPS` ceiling) while comparing **AI PREDICTION** side-by-side against **EXPECTED SCENARIO LABEL** from `demo_videos/metadata.json`. Disagreements (for example, COCO-trained weights on procedural synthetic sprites) are displayed explicitly on the HUD and terminal summary rather than hidden.
