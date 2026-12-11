@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 
+from ai_engine.severity import SeverityAssessment, format_severity_label, severity_rank
+
 
 class IncidentLifecycleState(str, Enum):
     NORMAL = "NORMAL"
@@ -30,9 +32,23 @@ class ManagedIncident:
     confidence: float = 0.0
     damage_assessment: str = "UNKNOWN"
     damage_overlay_status: str = "UNDER REVIEW"
+    damage_confidence: float = 0.0
+    severity: str = "UNKNOWN"
+    severity_level: int = 0
+    severity_display: str = "UNKNOWN"
+    severity_score: float = 0.0
+    severity_confidence: float = 0.0
+    peak_kinematic_score: float = 0.0
+    peak_deceleration: float = 0.0
+    peak_heading_deg: float = 0.0
+    peak_rollover_count: int = 0
+    recommended_action: str = "Inspect live feed and evidence snapshot immediately to assess collision details."
     state: IncidentLifecycleState = IncidentLifecycleState.ACCIDENT_CONFIRMED
     alert_dispatched: bool = False
     alert_pending: bool = True
+    dispatched_severity: str | None = None
+    dispatched_levels: set[str] = field(default_factory=set)
+    escalation_count: int = 0
     centroid: tuple[float, float] | None = None
     created_at_mono: float = field(default_factory=time.monotonic)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
@@ -157,6 +173,7 @@ class IncidentManager:
         incident_id: str | None = None,
         damage_assessment: str = "UNKNOWN",
         damage_overlay_status: str = "UNDER REVIEW",
+        severity: SeverityAssessment | None = None,
         centroid: tuple[float, float] | None = None,
         now: float | None = None,
     ) -> tuple[ManagedIncident, bool]:
@@ -174,9 +191,28 @@ class IncidentManager:
             if damage_assessment != "UNKNOWN":
                 existing.damage_assessment = damage_assessment
                 existing.damage_overlay_status = damage_overlay_status
+            if severity is not None and severity_rank(severity.level) > severity_rank(existing.severity):
+                existing.severity = severity.level.value
+                existing.severity_level = severity.level_number
+                existing.severity_display = severity.display_label
+                existing.severity_score = severity.severity_score
+                existing.severity_confidence = severity.severity_confidence
+                existing.damage_confidence = max(existing.damage_confidence, severity.damage_confidence)
+                existing.recommended_action = severity.recommended_action
             return existing, False
 
         inc_id = incident_id or self.next_local_id()
+        sev_level = severity.level.value if severity is not None else "UNKNOWN"
+        sev_num = severity.level_number if severity is not None else 0
+        sev_disp = severity.display_label if severity is not None else format_severity_label(sev_level)
+        sev_score = severity.severity_score if severity is not None else 0.0
+        sev_conf = severity.severity_confidence if severity is not None else 0.0
+        dmg_conf = severity.damage_confidence if severity is not None else 0.0
+        rec_action = (
+            severity.recommended_action
+            if severity is not None
+            else "Inspect live feed and evidence snapshot immediately to assess collision details."
+        )
         inc = ManagedIncident(
             incident_id=inc_id,
             involved_track_ids=set(track_set),
@@ -184,6 +220,13 @@ class IncidentManager:
             confidence=float(confidence),
             damage_assessment=damage_assessment,
             damage_overlay_status=damage_overlay_status,
+            damage_confidence=dmg_conf,
+            severity=sev_level,
+            severity_level=sev_num,
+            severity_display=sev_disp,
+            severity_score=sev_score,
+            severity_confidence=sev_conf,
+            recommended_action=rec_action,
             state=IncidentLifecycleState.ACCIDENT_CONFIRMED,
             alert_pending=True,
             alert_dispatched=False,
@@ -206,21 +249,71 @@ class IncidentManager:
         incident_id: str,
         assessment: str,
         overlay_status: str,
+        damage_confidence: float = 0.0,
     ) -> None:
         inc = self._active.get(incident_id)
         if inc is None:
             return
         inc.damage_assessment = assessment
         inc.damage_overlay_status = overlay_status
+        inc.damage_confidence = max(inc.damage_confidence, float(damage_confidence))
         if not inc.alert_dispatched and inc.state == IncidentLifecycleState.ACCIDENT_CONFIRMED:
             inc.state = IncidentLifecycleState.VEHICLE_DAMAGE_TRACKING
 
-    def mark_alert_queued(self, incident_id: str, snapshot_path: str | None = None) -> None:
+    def update_severity(
+        self,
+        incident_id: str,
+        assessment: SeverityAssessment,
+        max_escalations: int = 1,
+    ) -> str | None:
+        """Apply updated severity assessment; returns previous severity string ONLY if an escalation alert should fire."""
+        inc = self._active.get(incident_id)
+        if inc is None:
+            return None
+        new_val = assessment.level.value
+        old_val = inc.severity
+        new_rank = severity_rank(new_val)
+        cur_rank = severity_rank(old_val)
+
+        if new_rank > cur_rank:
+            inc.severity = new_val
+            inc.severity_level = assessment.level_number
+            inc.severity_display = assessment.display_label
+            inc.severity_score = assessment.severity_score
+            inc.severity_confidence = assessment.severity_confidence
+            inc.damage_confidence = max(inc.damage_confidence, assessment.damage_confidence)
+            inc.recommended_action = assessment.recommended_action
+        elif new_rank == cur_rank:
+            inc.severity_score = max(inc.severity_score, assessment.severity_score)
+            inc.severity_confidence = max(inc.severity_confidence, assessment.severity_confidence)
+
+        if inc.dispatched_severity is None:
+            return None
+
+        dispatched_rank = severity_rank(inc.dispatched_severity)
+        if (
+            new_rank > dispatched_rank
+            and new_val not in inc.dispatched_levels
+            and inc.escalation_count < max(0, max_escalations)
+            and new_rank >= severity_rank("HIGH")
+        ):
+            prev_dispatched = inc.dispatched_severity
+            inc.dispatched_severity = new_val
+            inc.dispatched_levels.add(new_val)
+            inc.escalation_count += 1
+            return prev_dispatched
+        return None
+
+    def mark_alert_queued(self, incident_id: str, snapshot_path: str | None = None, severity: str | None = None) -> None:
         inc = self._active.get(incident_id) or next((h for h in self._history if h.incident_id == incident_id), None)
         if inc is None:
             return
         inc.snapshot_path = snapshot_path or inc.snapshot_path
         inc.alert_pending = True
+        eff_sev = (severity or inc.severity or "UNKNOWN").upper()
+        if inc.dispatched_severity is None:
+            inc.dispatched_severity = eff_sev
+            inc.dispatched_levels.add(eff_sev)
         if inc.state in {IncidentLifecycleState.ACCIDENT_CONFIRMED, IncidentLifecycleState.VEHICLE_DAMAGE_TRACKING}:
             inc.state = IncidentLifecycleState.ALERT_PENDING
 
