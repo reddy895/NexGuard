@@ -34,3 +34,26 @@ This document records verified availability, annotation formats, licenses, and a
 - **Annotations:** Temporal accident onset frames, object bounding boxes, and accident/normal clip labels across ~620 accident + ~1,130 normal videos.
 - **License & Access:** Strictly non-commercial research-only; requires submitting a signed research agreement to VSLab @ NTHU (no public anonymous download).
 - **Converter:** `python -m training.datasets.converters --format dad --input <path/to/dad_annotations.json>`
+
+## 5. ACCIDENT Benchmark — Traffic Surveillance Benchmark
+
+- **Repository & Site:** <https://github.com/accidentbench/ACCIDENT> · <https://accidentbench.github.io/>
+- **Kaggle Archive:** `picekl/accident` (`dataset/download_dataset.sh` in the upstream repository).
+- **License & Access:** `CC BY-NC-ND 4.0` (NonCommercial-NoDerivatives). Requires authenticated Kaggle CLI credentials (`~/.kaggle/kaggle.json` or `KAGGLE_USERNAME`/`KAGGLE_KEY`). Upstream redistribution or committing derivative clips to GitHub is restricted; download locally only.
+- **Real vs. Synthetic Separation:** The upstream Kaggle archive ships both `real_videos/` (`metadata-real.csv`) and CARLA-generated `synthetic_videos/` (`metadata-synthetic.csv`). `training/datasets/accident_benchmark.py` parses `metadata-real.csv` exclusively and rejects synthetic entries.
+
+## 6. TUM DAD — Driver Anomaly Detection (In-Cabin)
+
+- **Project Page:** <https://www.ce.cit.tum.de/en/mmk/dad/>
+- **Distinction:** TUM DAD captures **in-cabin** driver infrared/depth monitoring, not outdoor roadside CCTV crash footage, and requires an institutional license agreement. Excluded from NexGuard outdoor collision demos.
+
+## 7. Wikimedia Commons Open Traffic Surveillance Clips
+
+- **Source & Manifest:** Cataloged in `training/datasets/wikimedia_sources.py` with full Wikimedia Commons titles, original URLs, author attributions, and SHA-256 verification checksums.
+- **Licenses:** Strictly **Public domain**, **CC BY-SA 3.0**, or **CC BY-SA 4.0** (attribution-preserved redistribution permitted cleanly).
+- **Acquisition CLI:**
+  ```bash
+  python scripts/fetch_real_datasets.py --list
+  python scripts/fetch_real_datasets.py --source wikimedia --out demo_videos/raw
+  python scripts/fetch_real_datasets.py --source wikimedia --out demo_videos/raw --verify-only
+  ```
