@@ -140,6 +140,15 @@ class DamageAssessor:
             return res
 
         crop = frame_bgr[y1:y2, x1:x2]
+        if crop.size == 0:
+            res = DamageResult(
+                assessment="Uncertain damage",
+                confidence=0.0,
+                overlay_status="UNDER REVIEW",
+                model_available=True,
+            )
+            self._cache[track_id] = (frame_index, res)
+            return res
         resized = cv2.resize(crop, (self._image_size, self._image_size), interpolation=cv2.INTER_LINEAR)
         rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
         tensor = (
@@ -147,7 +156,18 @@ class DamageAssessor:
         )
         tensor = (tensor - self._mean).div_(self._std)
 
-        probs = torch.softmax(self._model(tensor), dim=1)[0]
+        try:
+            probs = torch.softmax(self._model(tensor), dim=1)[0]
+        except RuntimeError as exc:
+            if str(self.device).startswith("cuda"):
+                logger.warning("Damage assessor CUDA failure (%s); falling back to CPU.", exc)
+                self.device = "cpu"
+                self._model = self._model.to("cpu")
+                self._mean = self._mean.to("cpu")
+                self._std = self._std.to("cpu")
+                probs = torch.softmax(self._model(tensor.to("cpu")), dim=1)[0]
+            else:
+                raise
         best_idx = int(torch.argmax(probs).item())
         best_prob = float(probs[best_idx].item())
         label = self._class_names[best_idx] if best_idx < len(self._class_names) else "Uncertain damage"
