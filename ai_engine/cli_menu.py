@@ -16,16 +16,14 @@ from ai_engine.demo_scenarios import (
 )
 
 MENU_BANNER = """========================================
-          NEXGUARD JUDGE DEMO
+        NEXGUARD JUDGE DEMO
 ========================================
 
-SELECT ACCIDENT SCENARIO
-
-[1] LOW ACCIDENT
-[2] MODERATE ACCIDENT
-[3] HIGH ACCIDENT
+[1] LOW SEVERITY ACCIDENT
+[2] MODERATE SEVERITY ACCIDENT
+[3] HIGH SEVERITY ACCIDENT
 [4] LIVE CCTV
-[5] UPLOAD VIDEO
+[5] UPLOAD CUSTOM VIDEO
 [6] EXIT
 """
 
