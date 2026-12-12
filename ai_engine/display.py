@@ -179,6 +179,18 @@ class WindowController:
         vw, vh = self.viewport_size()
         return letterbox_to_viewport(frame, vw, vh)
 
+    def close(self) -> None:
+        """Close the managed OpenCV window cleanly."""
+        if not self._opened:
+            return
+        try:
+            cv2.destroyWindow(self.window_name)
+            cv2.waitKey(1)
+        except Exception:
+            pass
+        finally:
+            self._opened = False
+
 
 def check_gui_available(probe_window: bool = False) -> DisplayStatus:
     """Verify whether an OpenCV surveillance window can be opened safely."""
