@@ -31,98 +31,145 @@ MENU_CHOICE_TO_SCENARIO: dict[str, str] = {
 
 @dataclass(frozen=True)
 class ScenarioSpec:
-    """Validated entry describing one built-in judge demonstration scenario video."""
+    """Validated entry describing one realistic CCTV judge demonstration scenario."""
 
     scenario_id: str
     key: str  # low | moderate | high
     title: str
     video_path: Path
-    expected_severity: str  # LOW | MODERATE | HIGH
+    human_reviewed_severity: str  # LOW | MODERATE | HIGH
     expected_severity_level: int  # 1 | 2 | 3
-    event_interval_sec: tuple[float, float]
-    known_involved_track_ids: tuple[int, ...] = ()
+    event_start_timestamp: float
+    event_end_timestamp: float
+    accident_category: str = ""
+    involved_vehicle_ids: tuple[int, ...] = ()
+    annotation_confidence: str = "HIGH"
+    footage_type: str = "REAL"  # REAL | SYNTHETIC
+    source_dataset: str = ""
+    source_video_id: str = ""
+    source_license: str = ""
     expected_collision_event: str = ""
-    footage_type: str = "synthetic"
-    source: str = "NexGuard OpenCV procedural generator"
-    license: str = "Project internal synthetic demo asset"
     description: str = ""
+    sha256: str = ""
+
+    @property
+    def expected_severity(self) -> str:
+        return self.human_reviewed_severity
+
+    @property
+    def event_interval_sec(self) -> tuple[float, float]:
+        return (self.event_start_timestamp, self.event_end_timestamp)
+
+    @property
+    def known_involved_track_ids(self) -> tuple[int, ...]:
+        return self.involved_vehicle_ids
+
+    @property
+    def source(self) -> str:
+        return self.source_dataset
+
+    @property
+    def license(self) -> str:
+        return self.source_license
+
+    @property
+    def is_real(self) -> bool:
+        return self.footage_type.upper() == "REAL"
 
     @property
     def is_synthetic(self) -> bool:
-        return self.footage_type.lower() == "synthetic"
+        return self.footage_type.upper() == "SYNTHETIC"
 
     def is_within_event_interval(self, timestamp_sec: float) -> bool:
-        start_s, end_s = self.event_interval_sec
-        return float(start_s) <= float(timestamp_sec) <= float(end_s)
+        return float(self.event_start_timestamp) <= float(timestamp_sec) <= float(self.event_end_timestamp)
 
 
 def _builtin_fallback_scenarios(base_dir: Path = DEFAULT_DEMO_DIR) -> dict[str, ScenarioSpec]:
     return {
         "low": ScenarioSpec(
-            scenario_id="DEMO-LOW-01",
+            scenario_id="CCTV-LOW-01",
             key="low",
-            title="LOW ACCIDENT",
+            title="LOW SEVERITY ACCIDENT",
             video_path=base_dir / "low_accident.mp4",
-            expected_severity="LOW",
+            human_reviewed_severity="LOW",
             expected_severity_level=1,
-            event_interval_sec=(3.2, 5.2),
-            known_involved_track_ids=(1, 2),
-            expected_collision_event="Minor rear-end impact at low closing speed with limited bumper damage cues.",
-            footage_type="synthetic",
-            description="Synthetic demo: minor collision with vehicles remaining visible.",
+            event_start_timestamp=2.0,
+            event_end_timestamp=7.0,
+            accident_category="rear_end_minor",
+            footage_type="REAL",
+            source_dataset="Real CCTV Demo Set (pending metadata.json)",
+            description="Real CCTV clip: minor collision with vehicles remaining visible.",
         ),
         "moderate": ScenarioSpec(
-            scenario_id="DEMO-MOD-02",
+            scenario_id="CCTV-MOD-02",
             key="moderate",
-            title="MODERATE ACCIDENT",
+            title="MODERATE SEVERITY ACCIDENT",
             video_path=base_dir / "moderate_accident.mp4",
-            expected_severity="MODERATE",
+            human_reviewed_severity="MODERATE",
             expected_severity_level=2,
-            event_interval_sec=(3.0, 5.2),
-            known_involved_track_ids=(1, 2),
-            expected_collision_event="Two-vehicle oblique lane-merge collision with deflection and visible impact cues.",
-            footage_type="synthetic",
-            description="Synthetic demo: two-vehicle collision with post-impact movement.",
+            event_start_timestamp=2.0,
+            event_end_timestamp=8.0,
+            accident_category="collision_deflection",
+            footage_type="REAL",
+            source_dataset="Real CCTV Demo Set (pending metadata.json)",
+            description="Real CCTV clip: moderate multi-vehicle collision with deflection.",
         ),
         "high": ScenarioSpec(
-            scenario_id="DEMO-HIGH-03",
+            scenario_id="CCTV-HIGH-03",
             key="high",
-            title="HIGH ACCIDENT",
+            title="HIGH SEVERITY ACCIDENT",
             video_path=base_dir / "high_accident.mp4",
-            expected_severity="HIGH",
+            human_reviewed_severity="HIGH",
             expected_severity_level=3,
-            event_interval_sec=(2.8, 5.4),
-            known_involved_track_ids=(1, 2, 3),
-            expected_collision_event="High-energy multi-vehicle collision with vehicle rollover orientation shift.",
-            footage_type="synthetic",
-            description="Synthetic demo: severe simulated collision with rollover and debris cues.",
+            event_start_timestamp=2.0,
+            event_end_timestamp=9.0,
+            accident_category="severe_multi_vehicle_collision",
+            footage_type="REAL",
+            source_dataset="Real CCTV Demo Set (pending metadata.json)",
+            description="Real CCTV clip: severe real highway collision.",
         ),
     }
 
 
 def _parse_scenario_entry(key: str, raw: dict[str, Any], root_dir: Path) -> ScenarioSpec:
-    interval = raw.get("event_interval_sec", [0.0, 0.0])
-    start_s = float(interval[0]) if len(interval) >= 1 else 0.0
-    end_s = float(interval[1]) if len(interval) >= 2 else start_s
+    interval = raw.get("event_interval_sec", [])
+    start_default = float(interval[0]) if len(interval) >= 1 else 0.0
+    end_default = float(interval[1]) if len(interval) >= 2 else start_default
+    start_s = float(raw.get("event_start_timestamp", start_default))
+    end_s = float(raw.get("event_end_timestamp", end_default))
+
     video_raw = Path(str(raw["video_path"]))
-    video_path = video_raw if video_raw.is_absolute() else (root_dir / video_raw if not video_raw.parts[:1] == (root_dir.name,) else video_raw)
+    video_path = (
+        video_raw
+        if video_raw.is_absolute()
+        else (root_dir / video_raw if video_raw.parts[:1] != (root_dir.name,) else video_raw)
+    )
     if not video_path.exists() and (root_dir / video_raw.name).exists():
         video_path = root_dir / video_raw.name
 
+    severity = str(raw.get("human_reviewed_severity", raw.get("expected_severity", key))).upper()
+    involved_raw = raw.get("involved_vehicle_ids", raw.get("known_involved_track_ids", []))
     return ScenarioSpec(
-        scenario_id=str(raw.get("scenario_id", f"DEMO-{key.upper()}")),
+        scenario_id=str(raw.get("scenario_id", f"CCTV-{key.upper()}")),
         key=str(raw.get("key", key)).lower(),
-        title=str(raw.get("title", f"{key.upper()} ACCIDENT")),
+        title=str(raw.get("title", f"{severity} SEVERITY ACCIDENT")),
         video_path=video_path,
-        expected_severity=str(raw.get("expected_severity", key)).upper(),
-        expected_severity_level=int(raw.get("expected_severity_level", {"low": 1, "moderate": 2, "high": 3}.get(key.lower(), 1))),
-        event_interval_sec=(start_s, end_s),
-        known_involved_track_ids=tuple(int(x) for x in raw.get("known_involved_track_ids", [])),
+        human_reviewed_severity=severity,
+        expected_severity_level=int(
+            raw.get("expected_severity_level", {"LOW": 1, "MODERATE": 2, "HIGH": 3}.get(severity, 1))
+        ),
+        event_start_timestamp=start_s,
+        event_end_timestamp=end_s,
+        accident_category=str(raw.get("accident_category", "")),
+        involved_vehicle_ids=tuple(int(x) for x in (involved_raw or [])),
+        annotation_confidence=str(raw.get("annotation_confidence", "HIGH")).upper(),
+        footage_type=str(raw.get("footage_type", "REAL")).upper(),
+        source_dataset=str(raw.get("source_dataset", raw.get("source", ""))),
+        source_video_id=str(raw.get("source_video_id", "")),
+        source_license=str(raw.get("source_license", raw.get("license", ""))),
         expected_collision_event=str(raw.get("expected_collision_event", "")),
-        footage_type=str(raw.get("footage_type", "synthetic")),
-        source=str(raw.get("source", "NexGuard OpenCV procedural generator")),
-        license=str(raw.get("license", "Project internal synthetic demo asset")),
         description=str(raw.get("description", "")),
+        sha256=str(raw.get("sha256", "")),
     )
 
 
