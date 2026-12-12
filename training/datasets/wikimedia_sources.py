@@ -93,6 +93,26 @@ WIKIMEDIA_CCTV_CLIPS: dict[str, OpenSurveillanceClip] = {
         resolution=(1280, 720),
         duration_sec=17.07,
     ),
+    "boxtruck_11foot8": OpenSurveillanceClip(
+        clip_id="boxtruck_11foot8",
+        commons_title="File:Boxtruck carnage on Friday the 13th at the 11foot8 bridge.webm",
+        download_url="https://upload.wikimedia.org/wikipedia/commons/8/8a/Boxtruck_carnage_on_Friday_the_13th_at_the_11foot8_bridge.webm",
+        source_license="CC BY 3.0",
+        author_attribution="yovo68 / Jürgen Henn (11foot8.com, Wikimedia Commons)",
+        sha256="1f7688e33e088fafdc5139adb0d7563fad4da2663d7726681bd076decb388567",
+        resolution=(1280, 720),
+        duration_sec=28.0,
+    ),
+    "yinchuan_truck_rollover": OpenSurveillanceClip(
+        clip_id="yinchuan_truck_rollover",
+        commons_title="File:Truck overturned in Yinchuan, 2025-03-02.webm",
+        download_url="https://upload.wikimedia.org/wikipedia/commons/3/31/Truck_overturned_in_Yinchuan%2C_2025-03-02.webm",
+        source_license="Public domain",
+        author_attribution="Public domain CCTV footage (Wikimedia Commons)",
+        sha256="8815339ebc4851060b1b0f18f3f747034edd522cf1403de4e088dcc0d1bebed5",
+        resolution=(1280, 720),
+        duration_sec=89.3,
+    ),
 }
 
 
@@ -132,3 +152,4 @@ def download_wikimedia_clip(clip: OpenSurveillanceClip, output_dir: str | Path, 
         target.unlink(missing_ok=True)
         raise ValueError(f"Checksum mismatch for {clip.clip_id}: expected {clip.sha256}, got {actual}")
     return target
+
