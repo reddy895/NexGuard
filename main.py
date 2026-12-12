@@ -106,7 +106,7 @@ def run_surveillance_session(
             )
             rc = engine.run()
             if engine.gt_evaluator is not None:
-                print("\n=== NEXGUARD EVALUATION SUMMARY (AI PREDICTION vs EXPECTED SCENARIO) ===")
+                print("\n=== NEXGUARD EVALUATION SUMMARY (AI PREDICTION vs HUMAN-REVIEWED LABEL) ===")
                 print(json.dumps(engine.gt_evaluator.summary_dict(), indent=2))
             if engine.next_action == "select_new" and not headless:
                 try:
@@ -161,6 +161,7 @@ def main(
                 "spatial_exists": Path(settings.spatial_model_path).exists(),
                 "temporal_exists": Path(settings.temporal_model_path).exists(),
             },
+            "demo_metadata_exists": Path("demo_videos/metadata.json").exists(),
         }
         print(json.dumps(report, indent=2))
         return 0

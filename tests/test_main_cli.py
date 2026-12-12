@@ -64,3 +64,20 @@ def test_main_rejects_headless_missing_gui_with_hint(
     assert rc == 3
     err = capsys.readouterr().err
     assert "Install libgl1" in err
+
+
+def test_main_scenario_cli_flags_load_real_demo_clips(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        cli_main,
+        "check_gui_available",
+        lambda probe_window=True: DisplayStatus(available=True, backend="QT5", reason="ok"),
+    )
+    seen: list[tuple[str, str, bool]] = []
+
+    def fake_runner(settings, selected, headless, max_frames):
+        seen.append((selected.scenario_spec.key, selected.evaluation_mode.value, selected.scenario_spec.is_real))
+        return 0
+
+    assert cli_main.main(["--scenario", "low", "--eval-mode", "ai", "--headless"], runner=fake_runner) == 0
+    assert cli_main.main(["--scenario", "high", "--headless"], runner=fake_runner) == 0
+    assert seen == [("low", "ai", True), ("high", "judge", True)]
