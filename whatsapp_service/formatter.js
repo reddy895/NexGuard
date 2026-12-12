@@ -102,14 +102,23 @@ function formatIncidentMessage(incident) {
       : (SEVERITY_ACTIONS[severityKey] || SEVERITY_ACTIONS.UNKNOWN)
   );
 
+  const demoLines = isDemo
+    ? [
+        `[JUDGE DEMO — ${String(incident.footage_type || 'REAL').toUpperCase()} FOOTAGE | Scenario: ${incident.scenario_id || 'DEMO'}]`,
+        `AI Prediction: ${incident.ai_prediction_severity || severityKey}${incident.prediction_agreement ? ` (${incident.prediction_agreement})` : ''}`,
+        `Human-Reviewed Label: ${incident.human_reviewed_label || severityKey}`,
+        ...(incident.source_license ? [`Source License: ${incident.source_license}`] : []),
+      ]
+    : [
+        isEscalation && prevSev
+          ? `SEVERITY ESCALATION: Incident upgraded from ${prevSev} to ${severityKey}.`
+          : 'An accident has been detected.',
+      ];
+
   const lines = [
     header,
     '',
-    isDemo
-      ? `[JUDGE DEMO — ${String(incident.footage_type || 'synthetic').toUpperCase()} FOOTAGE | Scenario: ${incident.scenario_id || 'DEMO'}]`
-      : isEscalation && prevSev
-        ? `SEVERITY ESCALATION: Incident upgraded from ${prevSev} to ${severityKey}.`
-        : 'An accident has been detected.',
+    ...demoLines,
     '',
     `Incident ID: ${incident.incident_id}`,
     `Severity Level: ${severityLabel}`,
