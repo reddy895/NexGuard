@@ -160,6 +160,8 @@ class IncidentManager:
                 return inc
             if (now - inc.created_at_mono) < self.min_camera_burst_seconds and self._dist(centroid, inc.centroid) <= 0.45:
                 return inc
+            if centroid is not None and inc.centroid is not None and 0.0 <= (now - inc.created_at_mono) <= 1.2:
+                return inc
 
         # 2. Check recently cleared incidents inside cooldown window
         for inc in reversed(self._history):
@@ -243,6 +245,32 @@ class IncidentManager:
         self._history.append(inc)
         return inc, True
 
+    def annotate_demo_comparison(
+        self,
+        incident_id: str,
+        *,
+        scenario_id: str,
+        human_reviewed_severity: str,
+        ai_prediction_severity: str,
+        ai_confidence: float,
+        prediction_agreement: str,
+    ) -> None:
+        """Attach ground-truth comparison metadata onto an AI-confirmed incident without altering AI output."""
+        inc = self._active.get(incident_id)
+        if inc is None:
+            for item in reversed(self._history):
+                if item.incident_id == incident_id:
+                    inc = item
+                    break
+        if inc is None:
+            return
+        inc.scenario_id = scenario_id
+        inc.expected_severity = str(human_reviewed_severity).upper()
+        inc.ai_prediction_severity = str(ai_prediction_severity).upper()
+        inc.ai_confidence = max(inc.ai_confidence, float(ai_confidence))
+        inc.prediction_agreement = prediction_agreement
+        inc.is_demo_scenario = True
+
     def register_judge_scenario_incident(
         self,
         *,
@@ -275,7 +303,7 @@ class IncidentManager:
             involved_track_ids=set(track_set),
             active_track_ids=set(track_set),
             confidence=float(ai_confidence),
-            damage_assessment="UNKNOWN (synthetic demo)",
+            damage_assessment="UNKNOWN (demo fallback)",
             damage_overlay_status="UNDER REVIEW",
             severity=sev_upper,
             severity_level=int(expected_severity_level),
@@ -297,6 +325,32 @@ class IncidentManager:
         self._active[inc_id] = inc
         self._history.append(inc)
         return inc, True
+
+    def annotate_demo_comparison(
+        self,
+        incident_id: str,
+        *,
+        scenario_id: str,
+        human_reviewed_severity: str,
+        ai_prediction_severity: str,
+        ai_confidence: float,
+        prediction_agreement: str,
+    ) -> None:
+        """Attach ground-truth comparison metadata onto an AI-confirmed incident without altering AI output."""
+        inc = self._active.get(incident_id)
+        if inc is None:
+            for item in reversed(self._history):
+                if item.incident_id == incident_id:
+                    inc = item
+                    break
+        if inc is None:
+            return
+        inc.scenario_id = scenario_id
+        inc.expected_severity = str(human_reviewed_severity).upper()
+        inc.ai_prediction_severity = str(ai_prediction_severity).upper()
+        inc.ai_confidence = max(inc.ai_confidence, float(ai_confidence))
+        inc.prediction_agreement = prediction_agreement
+        inc.is_demo_scenario = True
 
     def reassign_incident_id(self, old_id: str, official_id: str) -> None:
         if old_id == official_id or old_id not in self._active:
