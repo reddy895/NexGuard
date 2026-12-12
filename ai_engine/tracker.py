@@ -142,7 +142,13 @@ class ByteTracker:
         inst_vx = (new_cx - old_cx) / dt_steps
         inst_vy = (new_cy - old_cy) / dt_steps
 
-        alpha = 0.55
+        new_ar = _bbox_aspect_ratio(det.bbox)
+        ar_change = abs(new_ar - track.aspect_ratio) / max(track.aspect_ratio, 1e-3)
+        inst_norm = math.hypot(inst_vx, inst_vy) / max(frame_diag, 1.0)
+        # Damp transient detector merge spikes (sudden >100% aspect jump with extreme teleport)
+        is_box_artifact = ar_change > 1.0 and inst_norm > 0.06
+        alpha = 0.20 if is_box_artifact else 0.55
+
         track.vx = alpha * inst_vx + (1.0 - alpha) * track.vx
         track.vy = alpha * inst_vy + (1.0 - alpha) * track.vy
         px_speed = math.hypot(track.vx, track.vy)
@@ -150,11 +156,11 @@ class ByteTracker:
 
         track.prev_speed = track.speed
         track.speed = norm_speed
-        track.deceleration = max(0.0, track.prev_speed - track.speed)
+        track.deceleration = 0.0 if is_box_artifact else max(0.0, track.prev_speed - track.speed)
         track.speed_history.append(norm_speed)
         track.center_history.append((new_cx, new_cy))
 
-        if px_speed >= 1.8:
+        if px_speed >= 1.8 and not is_box_artifact:
             new_heading = math.degrees(math.atan2(track.vy, track.vx))
             if track.heading_deg is not None and track.prev_speed >= 0.004:
                 track.heading_change_deg = _shortest_angle_diff_deg(new_heading, track.heading_deg)
@@ -164,8 +170,7 @@ class ByteTracker:
         else:
             track.heading_change_deg = 0.0
 
-        new_ar = _bbox_aspect_ratio(det.bbox)
-        track.aspect_change = abs(new_ar - track.aspect_ratio) / max(track.aspect_ratio, 1e-3)
+        track.aspect_change = 0.0 if is_box_artifact else ar_change
         track.aspect_ratio = new_ar
 
         track.bbox = det.bbox
