@@ -114,3 +114,54 @@ def test_ground_truth_evaluator_reports_match_and_partial_match() -> None:
     assert ev.latest.agreement_status == "PARTIAL_MATCH"
     ev.observe(timestamp_sec=4.0, ai_status="CONFIRMED", ai_severity="MODERATE", ai_confidence=0.84)
     assert ev.latest.agreement_status == "MATCH"
+
+
+def test_real_ai_confirmation_in_judge_mode_suppresses_duplicate_fallback(tmp_path: Path) -> None:
+    from ai_engine.detector import Detection
+
+    class _TwoCarDet(_RecordingDetector):
+        def __init__(self) -> None:
+            super().__init__()
+            self._idx = 0
+
+        def detect(self, frame: np.ndarray):
+            self._idx += 1
+            if self._idx <= 5:
+                return [Detection((100, 200, 180, 260), 0.9, 2, "car"), Detection((150, 205, 230, 265), 0.9, 2, "car")]
+            return [Detection((145, 200, 225, 260), 0.9, 2, "car"), Detection((160, 205, 240, 265), 0.9, 2, "car")]
+
+    class _RealConfirmAnalyzer(AccidentAnalyzer):
+        def __init__(self) -> None:
+            super().__init__("s.pt", "t.pt", device="cpu")
+            self._idx = 0
+
+        def load(self) -> None:
+            self._spatial = object()  # type: ignore[assignment]
+            self._temporal = object()  # type: ignore[assignment]
+
+        def analyze(self, frame_bgr, kinematics, vehicle_count, now=None):
+            self._idx += 1
+            return AccidentDecision(0.84, 0.86, 0.68, 0.79, "COLLISION_CUE", "CONFIRMED", self._idx == 1, self._idx, (1, 2))
+
+    scen = get_scenario_by_key("low", metadata_path=DEFAULT_METADATA_PATH)
+    dispatched: list[dict] = []
+    eng = InferenceEngine(
+        settings=_settings(tmp_path),
+        source=str(scen.video_path),
+        headless=True,
+        realtime_playback=False,
+        max_frames=170,  # crosses 4.8s onset @ 29.97 FPS
+        detector=_TwoCarDet(),
+        analyzer=_RealConfirmAnalyzer(),
+        on_incident=lambda p: (dispatched.append(p), "NG-00001")[1],
+        scenario_spec=scen,
+        evaluation_mode=EvaluationMode.JUDGE_SCENARIO,
+    )
+    assert eng.run() == 0
+    assert eng.incidents_confirmed == 1
+    assert len(dispatched) == 1
+    assert dispatched[0]["human_reviewed_label"] == "LOW"
+    assert dispatched[0]["ai_prediction_severity"] == dispatched[0]["severity"]
+    summary = eng.gt_evaluator.summary_dict()
+    assert summary["ai_confirmed"] is True
+    assert summary["demo_workflow_triggered"] is False
