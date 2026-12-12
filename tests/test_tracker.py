@@ -61,3 +61,35 @@ def test_kinematics_detects_collision_overlap_with_deceleration() -> None:
         states.append(assess_kinematics(tracks, shape))
     assert any(s.motion_state == "COLLISION_CUE" and s.collision_score >= 0.45 for s in states)
 
+
+def test_single_vehicle_impact_cue_without_breaking_straight_braking() -> None:
+    tracker = ByteTracker()
+    shape = (720, 1280, 3)
+    # Build sustained track (hits >= 5) moving steadily right, then slamming obstacle with bounce + deformation
+    seq = [
+        (100, 300, 200, 400),
+        (125, 300, 225, 400),
+        (150, 300, 250, 400),
+        (175, 300, 275, 400),
+        (200, 300, 300, 400),
+        (196, 310, 315, 385),  # abrupt rebound / deformation
+        (194, 310, 313, 385),
+    ]
+    states = []
+    for box in seq:
+        tracks = tracker.update([Detection(box, 0.9, 7, "truck")], shape)
+        states.append(assess_kinematics(tracks, shape))
+    assert any(s.motion_state == "COLLISION_CUE" and s.involved_track_ids == (1,) for s in states)
+    assert tracker.total_tracks_created == 1
+
+
+def test_detector_merge_box_teleport_artifact_is_damped() -> None:
+    tracker = ByteTracker()
+    shape = (720, 1280, 3)
+    tracker.update([Detection((200, 300, 260, 360), 0.9, 2, "car")], shape)
+    tracker.update([Detection((204, 300, 264, 360), 0.9, 2, "car")], shape)
+    # Sudden >100% aspect jump with huge displacement should be damped, not treated as collision deceleration
+    tr = tracker.update([Detection((360, 300, 560, 360), 0.9, 2, "car")], shape)
+    assert tr[0].aspect_change == 0.0
+    assert tr[0].deceleration == 0.0
+
