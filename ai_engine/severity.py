@@ -307,15 +307,16 @@ class SeverityClassifier:
         weighted_score = max(0.0, min(1.0, weighted_score))
 
         # 4. Deterministic Level 1-4 mapping with physical crash escalation rules.
+        has_severe_or_major_dmg = dmg_label in {"Major visible damage", "Severe visible damage"}
         if (
-            weighted_score >= self.config.critical_threshold
-            or (rollover_count >= 2 and collision_score >= 0.65)
-            or (involved_count >= 3 and collision_score >= 0.72 and (rollover_detected or dmg_label == "Severe visible damage" or kinematic_impact >= 0.72))
+            (rollover_count >= 2 and collision_score >= 0.65)
             or (rollover_detected and dmg_label == "Severe visible damage" and collision_score >= 0.65)
+            or (involved_count >= 3 and collision_score >= 0.72 and (rollover_detected or dmg_label == "Severe visible damage"))
+            or (weighted_score >= self.config.critical_threshold and (rollover_detected or dmg_label == "Severe visible damage"))
         ):
             level = SeverityLevel.CRITICAL
         elif (
-            weighted_score >= self.config.high_threshold
+            (weighted_score >= self.config.high_threshold and (rollover_detected or has_severe_or_major_dmg or peak_heading >= 35.0 or (involved_count >= 3 and kinematic_impact >= 0.78)))
             or (dmg_label == "Severe visible damage" and collision_score >= 0.60 and kinematic_impact >= 0.40)
             or (rollover_detected and collision_score >= 0.60)
         ):

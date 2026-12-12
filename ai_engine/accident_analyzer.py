@@ -158,11 +158,11 @@ class AccidentAnalyzer:
 
         # Track recent physical collision peak over the temporal confirmation horizon
         if kin_score >= 0.30:
-            self._recent_kinematic_peak = max(kin_score, self._recent_kinematic_peak * 0.94)
+            self._recent_kinematic_peak = max(kin_score, self._recent_kinematic_peak * 0.90)
             if kinematics.involved_track_ids:
                 self._recent_involved_tracks = kinematics.involved_track_ids
         else:
-            self._recent_kinematic_peak *= 0.92
+            self._recent_kinematic_peak *= 0.88
             if self._recent_kinematic_peak < 0.15:
                 self._recent_involved_tracks = ()
 
