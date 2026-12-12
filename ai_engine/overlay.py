@@ -86,29 +86,26 @@ def _draw_accident_vehicle(canvas: np.ndarray, tr: TrackState, inc: ManagedIncid
         else ("NONE" if inc.damage_overlay_status == "NONE" else "UNDER REVIEW")
     )
     badge_lines = [
-        "ACCIDENT INVOLVED",
-        f"TRACK ID: {tr.track_id:02d}",
-        f"INCIDENT: {inc.incident_id}",
-        f"SEVERITY: {inc.severity_display}",
-        f"DAMAGE: {dmg_text}",
-        f"CONFIDENCE: {int(round(inc.confidence * 100))}%",
+        f"ACCIDENT ID:{tr.track_id:02d} | {inc.incident_id} | {int(round(inc.confidence * 100))}%",
+        f"SEV: {inc.severity_display}",
+        f"DMG: {dmg_text}",
     ]
 
     font = cv2.FONT_HERSHEY_SIMPLEX
-    scale = 0.44
-    line_h = 16
+    scale = 0.37 if w <= 960 else 0.41
+    line_h = 13 if w <= 960 else 15
     max_tw = max(cv2.getTextSize(line, font, scale, 1)[0][0] for line in badge_lines)
-    box_w = max_tw + 12
-    box_h = len(badge_lines) * line_h + 8
+    box_w = max_tw + 10
+    box_h = len(badge_lines) * line_h + 6
 
     bx1 = max(2, min(w - box_w - 2, x1))
-    by1 = y1 - box_h - 4 if (y1 - box_h - 4) >= 4 else min(h - box_h - 4, y2 + 4)
+    by1 = y1 - box_h - 3 if (y1 - box_h - 3) >= 4 else min(h - box_h - 34, y2 + 4)
 
     cv2.rectangle(canvas, (bx1, by1), (bx1 + box_w, by1 + box_h), dark_red, -1)
     cv2.rectangle(canvas, (bx1, by1), (bx1 + box_w, by1 + box_h), red, 1)
 
     for idx, line in enumerate(badge_lines):
-        cv2.putText(canvas, line, (bx1 + 6, by1 + 15 + idx * line_h), font, scale, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(canvas, line, (bx1 + 5, by1 + 12 + idx * line_h), font, scale, (255, 255, 255), 1, cv2.LINE_AA)
 
 
 def _draw_suspected_vehicle(canvas: np.ndarray, tr: TrackState, confidence: float) -> None:
@@ -150,39 +147,7 @@ def render_surveillance_overlay(
         else:
             normal_tracks.append(tr)
 
-    # 1. Green normal vehicles
-    for tr in normal_tracks:
-        x1 = max(0, min(w - 1, int(round(tr.bbox[0]))))
-        y1 = max(0, min(h - 1, int(round(tr.bbox[1]))))
-        x2 = max(0, min(w - 1, int(round(tr.bbox[2]))))
-        y2 = max(0, min(h - 1, int(round(tr.bbox[3]))))
-        green = (0, 220, 120)
-        cv2.rectangle(canvas, (x1, y1), (x2, y2), green, 2)
-        label = f"ID:{tr.track_id:02d} {tr.class_name.upper()} {int(round(tr.confidence * 100))}%"
-        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.46, 1)
-        ty = max(th + 8, y1)
-        cv2.rectangle(canvas, (x1, ty - th - 8), (x1 + tw + 10, ty), green, -1)
-        cv2.putText(canvas, label, (x1 + 5, ty - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (15, 15, 15), 1, cv2.LINE_AA)
-
-    # 2. Amber suspected vehicles
-    for tr in suspected_tracks:
-        _draw_suspected_vehicle(canvas, tr, decision.combined_confidence)
-
-    # 3. Red confirmed accident vehicles
-    for tr, inc in involved_tracks:
-        _draw_accident_vehicle(canvas, tr, inc)
-
-    # Highlight judge scenario workflow zone when demo triggers without synthetic YOLO boxes
-    if state.primary_incident is not None and state.primary_incident.is_demo_scenario and not involved_tracks:
-        inc = state.primary_incident
-        rx1, ry1 = int(w * 0.45), int(h * 0.42)
-        rx2, ry2 = int(w * 0.72), int(h * 0.69)
-        cv2.rectangle(canvas, (rx1, ry1), (rx2, ry2), (0, 0, 255), 3)
-        tag = f"DEMO WORKFLOW TARGET | {inc.incident_id} | {inc.severity_display} (AI: {state.ai_prediction_status})"
-        cv2.rectangle(canvas, (rx1, max(38, ry1 - 24)), (min(w - 10, rx1 + len(tag) * 8 + 14), ry1), (0, 0, 175), -1)
-        cv2.putText(canvas, tag, (rx1 + 6, max(54, ry1 - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (255, 255, 255), 1, cv2.LINE_AA)
-
-    # 4. Minimal translucent HUD card (top-left, ROI blend to avoid full-frame copy)
+    # 1. Minimal translucent HUD card (top-left, drawn first so vehicle borders stay unobscured)
     lc = state.lifecycle_state
     is_alert = lc in {
         IncidentLifecycleState.ACCIDENT_CONFIRMED,
@@ -233,30 +198,28 @@ def render_surveillance_overlay(
             if agr == "MATCH"
             else ((0, 220, 255) if agr == "PARTIAL_MATCH" else ((0, 140, 255) if agr == "DISAGREEMENT" else (180, 185, 195)))
         )
-        inv_cnt = state.demo_involved_count if state.demo_involved_count is not None else len(involved_tracks)
+        inv_ids = (
+            state.primary_incident.formatted_track_ids()
+            if state.primary_incident is not None
+            else (", ".join(f"{t.track_id:02d}" for t, _ in involved_tracks) or "NONE")
+        )
         lines: list[tuple[str, tuple[int, int, int]]] = [
-            (f"NEXGUARD AI SURVEILLANCE | MODE: {mode_tag} | SCENARIO: {state.scenario_label}", (245, 248, 252)),
-            (header_line, (215, 222, 230)),
+            (f"NEXGUARD AI SURVEILLANCE | CAM: {state.camera_id} | MODE: {mode_tag} | SCENARIO: {state.scenario_label}", (245, 248, 252)),
             (
-                f"ACCIDENT STATUS: {acc_status_label} | INCIDENT: {inc_label} | DISPATCH: {state.dispatch_status}",
+                f"ACCIDENT STATUS: {acc_status_label} | SEVERITY: {sev_disp} | INCIDENT: {inc_label} | TRACKING ID: {inv_ids}",
                 (0, 110, 255) if is_alert else ((0, 200, 255) if suspected_tracks else (180, 220, 200)),
             ),
-            (sev_line, sev_color),
             (
-                f"AI PREDICTION: {state.ai_prediction_status} / {state.ai_prediction_severity} (CONF: {int(round(state.ai_confidence * 100))}%) | TRACKED: {len(tracks)} | INVOLVED: {inv_cnt}",
-                (225, 230, 235),
+                f"DAMAGE: {dmg_disp} | AI CONFIDENCE: {int(round(state.ai_confidence * 100))}% | AI PRED: {state.ai_prediction_status}/{state.ai_prediction_severity} | TRACKED: {len(tracks)}",
+                sev_color,
             ),
             (
-                f"EXPECTED SCENARIO LABEL: {state.expected_severity or state.scenario_label} | STATUS: {agr}",
+                f"HUMAN-REVIEWED LABEL: {state.expected_severity or state.scenario_label} | AI COMPARISON: {agr}",
                 agr_color,
             ),
             (
-                f"INFERENCE FPS: {state.processing_fps:.1f} | PLAYBACK FPS: {playback_val:.1f} | WHATSAPP: {state.whatsapp_status}",
+                f"INFERENCE FPS: {state.processing_fps:.1f} | PLAYBACK FPS: {playback_val:.1f} | WHATSAPP: {state.whatsapp_status} ({state.dispatch_status})",
                 wa_color if wa_ok or state.whatsapp_status else (215, 220, 225),
-            ),
-            (
-                f"LATENCY: {state.avg_latency_ms:.1f}ms | DELAY: {state.frame_delay_ms:.1f}ms | DROPPED: {state.dropped_frames} | Q: {state.queue_size}",
-                (205, 210, 220),
             ),
         ]
     else:
@@ -268,41 +231,67 @@ def render_surveillance_overlay(
             ),
             (sev_line, sev_color),
             (
-                f"TRACKED VEHICLES: {len(tracks)} | NORMAL: {len(normal_tracks)} | SUSPECTED: {len(suspected_tracks)} | CONFIRMED: {len(involved_tracks)}",
+                f"TRACKED: {len(tracks)} (N:{len(normal_tracks)} S:{len(suspected_tracks)} C:{len(involved_tracks)}) | AI FPS: {state.processing_fps:.1f} | PLAYBACK FPS: {playback_val:.1f}",
                 (225, 230, 235),
             ),
             (
-                f"AI FPS: {state.processing_fps:.1f} | PLAYBACK FPS: {playback_val:.1f} | WHATSAPP: {state.whatsapp_status}",
+                f"WHATSAPP: {state.whatsapp_status} | LATENCY: {state.avg_latency_ms:.1f}ms | DROPPED: {state.dropped_frames} | Q: {state.queue_size}",
                 wa_color if wa_ok or state.whatsapp_status else (215, 220, 225),
-            ),
-            (
-                f"LATENCY: {state.avg_latency_ms:.1f}ms | DELAY: {state.frame_delay_ms:.1f}ms | DROPPED: {state.dropped_frames} | Q: {state.queue_size}",
-                (205, 210, 220),
             ),
         ]
 
-    panel_w = min(w - 20, 820)
-    panel_h = 16 + len(lines) * 22
-    if panel_w > 40 and panel_h > 20 and (10 + panel_h) <= h and (10 + panel_w) <= w:
-        roi = canvas[10 : 10 + panel_h, 10 : 10 + panel_w]
+    hud_scale = 0.36 if w <= 960 else 0.42
+    hud_line_h = 16 if w <= 960 else 19
+    max_hud_tw = max(cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, hud_scale, 1)[0][0] for text, _ in lines)
+    panel_w = min(w - 20, max_hud_tw + 22)
+    panel_h = 12 + len(lines) * hud_line_h
+    if panel_w > 40 and panel_h > 20 and (8 + panel_h) <= h and (8 + panel_w) <= w:
+        roi = canvas[8 : 8 + panel_h, 8 : 8 + panel_w]
         bg_patch = np.full_like(roi, (16, 20, 26))
-        cv2.addWeighted(bg_patch, 0.72, roi, 0.28, 0, dst=roi)
-        cv2.rectangle(canvas, (10, 10), (10 + panel_w, 10 + panel_h), (0, 0, 255) if is_alert else (70, 90, 110), 2)
+        cv2.addWeighted(bg_patch, 0.70, roi, 0.30, 0, dst=roi)
+        cv2.rectangle(canvas, (8, 8), (8 + panel_w, 8 + panel_h), (0, 0, 255) if is_alert else (70, 90, 110), 1)
 
     for idx, (text, clr) in enumerate(lines):
-        cv2.putText(canvas, text, (20, 30 + idx * 22), cv2.FONT_HERSHEY_SIMPLEX, 0.46, clr, 1, cv2.LINE_AA)
+        cv2.putText(canvas, text, (16, 23 + idx * hud_line_h), cv2.FONT_HERSHEY_SIMPLEX, hud_scale, clr, 1, cv2.LINE_AA)
+
+    # 2. Green normal vehicles
+    for tr in normal_tracks:
+        x1 = max(0, min(w - 1, int(round(tr.bbox[0]))))
+        y1 = max(0, min(h - 1, int(round(tr.bbox[1]))))
+        x2 = max(0, min(w - 1, int(round(tr.bbox[2]))))
+        y2 = max(0, min(h - 1, int(round(tr.bbox[3]))))
+        green = (0, 220, 120)
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), green, 2)
+        label = f"ID:{tr.track_id:02d} {tr.class_name.upper()} {int(round(tr.confidence * 100))}%"
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
+        ty = max(th + 8, y1)
+        cv2.rectangle(canvas, (x1, ty - th - 8), (x1 + tw + 10, ty), green, -1)
+        cv2.putText(canvas, label, (x1 + 5, ty - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (15, 15, 15), 1, cv2.LINE_AA)
+
+    # 3. Amber suspected vehicles
+    for tr in suspected_tracks:
+        _draw_suspected_vehicle(canvas, tr, decision.combined_confidence)
+
+    # 4. Red confirmed accident vehicles
+    for tr, inc in involved_tracks:
+        _draw_accident_vehicle(canvas, tr, inc)
+
+    # Highlight judge scenario workflow zone when demo fallback triggers without tracked boxes
+    if state.primary_incident is not None and state.primary_incident.is_demo_scenario and not involved_tracks:
+        inc = state.primary_incident
+        rx1, ry1 = int(w * 0.45), int(h * 0.42)
+        rx2, ry2 = int(w * 0.72), int(h * 0.69)
+        cv2.rectangle(canvas, (rx1, ry1), (rx2, ry2), (0, 0, 255), 3)
+        tag = f"DEMO WORKFLOW | {inc.incident_id} | {inc.severity_display} (AI: {state.ai_prediction_status})"
+        cv2.rectangle(canvas, (rx1, max(38, ry1 - 24)), (min(w - 10, rx1 + len(tag) * 8 + 14), ry1), (0, 0, 175), -1)
+        cv2.putText(canvas, tag, (rx1 + 6, max(54, ry1 - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
 
     if state.snapshot_notice:
-        cv2.putText(
-            canvas,
-            state.snapshot_notice,
-            (18, panel_h + 32),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.54,
-            (80, 240, 140),
-            2,
-            cv2.LINE_AA,
-        )
+        (stw, sth), _ = cv2.getTextSize(state.snapshot_notice, cv2.FONT_HERSHEY_SIMPLEX, 0.50, 1)
+        sx = max(12, w - stw - 18)
+        sy = max(sth + 12, h - 42)
+        cv2.rectangle(canvas, (sx - 8, sy - sth - 6), (min(w - 4, sx + stw + 8), sy + 6), (16, 20, 26), -1)
+        cv2.putText(canvas, state.snapshot_notice, (sx, sy), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (80, 240, 140), 1, cv2.LINE_AA)
 
     if state.video_completed:
         banner = "VIDEO COMPLETED - Press [R] Replay  [N] New Video  [Q] Quit"
