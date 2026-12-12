@@ -71,10 +71,10 @@ class IncidentManager:
 
     def __init__(
         self,
-        exit_grace_frames: int = 2,
+        exit_grace_frames: int = 12,
         incident_cooldown_seconds: float = 30.0,
-        spatial_merge_radius: float = 0.25,
-        min_camera_burst_seconds: float = 8.0,
+        spatial_merge_radius: float = 0.28,
+        min_camera_burst_seconds: float = 4.0,
     ) -> None:
         self.exit_grace_frames = max(0, exit_grace_frames)
         self.incident_cooldown_seconds = max(0.0, incident_cooldown_seconds)
@@ -158,7 +158,7 @@ class IncidentManager:
                 return inc
             if self._dist(centroid, inc.centroid) <= self.spatial_merge_radius:
                 return inc
-            if (now - inc.created_at_mono) < self.min_camera_burst_seconds and self._dist(centroid, inc.centroid) <= 0.35:
+            if (now - inc.created_at_mono) < self.min_camera_burst_seconds and self._dist(centroid, inc.centroid) <= 0.65:
                 return inc
 
         # 2. Check recently cleared incidents inside cooldown window
