@@ -31,6 +31,10 @@ data/raw/
 data/processed/
 data/samples/*.mp4
 data/samples/*.avi
+dataset/downloads/
+dataset/raw/
+demo_videos/raw/
+*.webm
 models/*.pt
 models/*.pth
 models/*.onnx
