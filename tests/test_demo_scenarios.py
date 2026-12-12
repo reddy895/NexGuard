@@ -5,13 +5,46 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ai_engine.camera import VideoSource
 from ai_engine.demo_scenarios import (
+    DEFAULT_METADATA_PATH,
     EvaluationMode,
     GroundTruthEvaluator,
     get_scenario_by_choice,
     get_scenario_by_key,
     load_demo_metadata,
 )
+from training.datasets.wikimedia_sources import compute_sha256
+
+
+def test_real_demo_videos_open_and_match_verified_metadata() -> None:
+    scenarios = load_demo_metadata(DEFAULT_METADATA_PATH)
+    assert set(scenarios.keys()) == {"low", "moderate", "high"}
+
+    for key, spec in scenarios.items():
+        assert spec.video_path.exists(), f"Missing real demo clip for {key}: {spec.video_path}"
+        assert spec.is_real is True
+        assert spec.is_synthetic is False
+        assert spec.source_dataset
+        assert spec.source_video_id
+        assert spec.source_license
+        assert spec.accident_category
+        assert spec.annotation_confidence == "HIGH"
+        assert 0.0 < spec.event_start_timestamp < spec.event_end_timestamp
+        if spec.sha256:
+            assert compute_sha256(spec.video_path) == spec.sha256
+
+        src = VideoSource(str(spec.video_path))
+        src.open()
+        try:
+            assert src.frame_width == 1280
+            assert src.frame_height == 720
+            assert src.total_frames > 100
+            ok, frame = src.read()
+            assert ok and frame is not None
+            assert frame.shape == (720, 1280, 3)
+        finally:
+            src.release()
 
 
 def _sample_real_metadata(tmp_dir: Path) -> Path:
