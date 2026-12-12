@@ -158,9 +158,9 @@ class IncidentManager:
                 return inc
             if self._dist(centroid, inc.centroid) <= self.spatial_merge_radius:
                 return inc
-            if (now - inc.created_at_mono) < self.min_camera_burst_seconds and self._dist(centroid, inc.centroid) <= 0.45:
+            if (now - inc.created_at_mono) < self.min_camera_burst_seconds and self._dist(centroid, inc.centroid) <= 0.52:
                 return inc
-            if centroid is not None and inc.centroid is not None and 0.0 <= (now - inc.created_at_mono) <= 1.2:
+            if centroid is not None and inc.centroid is not None and 0.0 <= (now - inc.created_at_mono) <= 2.5:
                 return inc
             if inc.is_demo_scenario and inc.centroid is None and (now - inc.created_at_mono) < self.incident_cooldown_seconds:
                 return inc
