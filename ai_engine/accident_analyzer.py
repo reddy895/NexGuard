@@ -73,6 +73,8 @@ class AccidentAnalyzer:
         self._confirmed = False
         self._last_alert_at: float | None = None
         self._recent_kinematic_peak = 0.0
+        self._recent_visual_peak = 0.0
+        self._visual_history: deque[tuple[float, float]] = deque(maxlen=40)
         self._recent_involved_tracks: tuple[int, ...] = ()
 
     @property
@@ -107,6 +109,8 @@ class AccidentAnalyzer:
         self._consecutive_hits = 0
         self._confirmed = False
         self._recent_kinematic_peak = 0.0
+        self._recent_visual_peak = 0.0
+        self._visual_history.clear()
         self._recent_involved_tracks = ()
 
     @torch.inference_mode()
@@ -154,16 +158,28 @@ class AccidentAnalyzer:
 
         # Track recent physical collision peak over the temporal confirmation horizon
         if kin_score >= 0.30:
-            self._recent_kinematic_peak = max(kin_score, self._recent_kinematic_peak * 0.90)
+            self._recent_kinematic_peak = max(kin_score, self._recent_kinematic_peak * 0.94)
             if kinematics.involved_track_ids:
                 self._recent_involved_tracks = kinematics.involved_track_ids
         else:
-            self._recent_kinematic_peak *= 0.85
+            self._recent_kinematic_peak *= 0.92
             if self._recent_kinematic_peak < 0.15:
                 self._recent_involved_tracks = ()
 
+        ts = time.monotonic() if now is None else now
+        if vehicle_count > 0:
+            self._visual_history.append((ts, visual_prob))
+            while self._visual_history and (ts - self._visual_history[0][0]) > 1.0:
+                self._visual_history.popleft()
+            self._recent_visual_peak = max((v for _, v in self._visual_history), default=visual_prob)
+        else:
+            self._visual_history.clear()
+            self._recent_visual_peak *= 0.70
+
         effective_kin = max(kin_score, self._recent_kinematic_peak)
-        combined = min(1.0, 0.58 * visual_prob + 0.42 * effective_kin)
+        # Allow causal 1.0s visual-kinematic alignment ONLY when physical impact kinematics exist
+        effective_visual = max(visual_prob, self._recent_visual_peak * 0.94) if effective_kin >= 0.30 else visual_prob
+        combined = min(1.0, 0.58 * effective_visual + 0.42 * effective_kin)
 
         # False-positive suppression:
         if vehicle_count == 0:
@@ -171,8 +187,8 @@ class AccidentAnalyzer:
         elif kinematics.motion_state in {"SUDDEN_BRAKING", "CONGESTION_OR_STOP"} and effective_kin < 0.25:
             combined *= 0.68
 
-        if kinematics.motion_state == "COLLISION_CUE" and visual_prob >= 0.45:
-            combined = min(1.0, max(combined, 0.55 * visual_prob + 0.45 * effective_kin))
+        if kinematics.motion_state == "COLLISION_CUE" and effective_visual >= 0.45:
+            combined = min(1.0, max(combined, 0.55 * effective_visual + 0.45 * effective_kin))
 
         # Mandatory multi-signal gate: never confirm an accident from visual score alone without physical interaction
         has_physical_collision = effective_kin >= 0.30 or (
@@ -187,11 +203,15 @@ class AccidentAnalyzer:
             if self._consecutive_hits < self.confirm_frames:
                 self._confirmed = False
 
-        ts = time.monotonic() if now is None else now
         confirmed_now = False
         active_involved = kinematics.involved_track_ids or self._recent_involved_tracks
         suspected_ids = kinematics.suspected_track_ids or active_involved
 
+        # Suppress false SUSPECTED alerts on stationary parked vehicles when no motion anomaly exists
+        visual_suspect = (
+            visual_prob >= self.threshold * 1.15
+            and (kinematics.motion_state != "CONGESTION_OR_STOP" or effective_kin >= 0.12)
+        )
         if self._consecutive_hits >= self.confirm_frames and candidate_hit:
             if not self._confirmed:
                 cooldown_ok = (
@@ -204,7 +224,7 @@ class AccidentAnalyzer:
             status = "CONFIRMED"
         elif (
             self._consecutive_hits >= 1
-            or (vehicle_count > 0 and (effective_kin >= 0.30 or visual_prob >= self.threshold * 1.15))
+            or (vehicle_count > 0 and (effective_kin >= 0.30 or visual_suspect))
         ):
             status = "SUSPECTED"
         else:
