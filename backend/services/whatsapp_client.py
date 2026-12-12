@@ -81,6 +81,14 @@ class WhatsAppIpcClient:
         }
         if record.scenario_id:
             form_data["scenario_id"] = record.scenario_id
+        if record.human_reviewed_label:
+            form_data["human_reviewed_label"] = record.human_reviewed_label
+        if record.ai_prediction_severity:
+            form_data["ai_prediction_severity"] = record.ai_prediction_severity
+        if record.prediction_agreement:
+            form_data["prediction_agreement"] = record.prediction_agreement
+        if record.source_license:
+            form_data["source_license"] = record.source_license
         if previous_severity:
             form_data["previous_severity"] = previous_severity
         if dispatch_key:
