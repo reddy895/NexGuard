@@ -452,6 +452,8 @@ class InferenceEngine:
         if self.gt_evaluator is None or self.scenario_spec is None:
             return
         with self._state_lock:
+            if self.gt_evaluator.ai_confirmed_ever or self.incident_manager.history:
+                return
             if not self.gt_evaluator.should_trigger_demo_workflow(timestamp_sec):
                 return
             ai_status = self._last_decision.accident_status if self._last_decision is not None else "NONE"
@@ -546,7 +548,7 @@ class InferenceEngine:
             # 3. Assess damage & check severity upgrades on ongoing active accident tracks
             escalations: list[tuple[ManagedIncident, str]] = []
             for inc in self.incident_manager.active_incidents:
-                if inc.is_demo_scenario:
+                if inc.is_demo_scenario and (self.gt_evaluator is None or not self.gt_evaluator.ai_confirmed_ever):
                     continue
                 if inc is not new_incident:
                     dmg_res = self._assess_incident_damage(frame, tracks, inc, force=False)
@@ -568,6 +570,15 @@ class InferenceEngine:
 
             # 4. Immediate snapshot & non-blocking WhatsApp dispatch on newly confirmed incident or escalation
             if new_incident is not None:
+                if self.gt_evaluator is not None and self.scenario_spec is not None:
+                    self.incident_manager.annotate_demo_comparison(
+                        new_incident.incident_id,
+                        scenario_id=self.scenario_spec.scenario_id,
+                        human_reviewed_severity=self.scenario_spec.human_reviewed_severity,
+                        ai_prediction_severity=new_incident.severity,
+                        ai_confidence=new_incident.confidence,
+                        prediction_agreement=self.gt_evaluator.latest.agreement_status,
+                    )
                 self._dispatch_new_incident(rendered, new_incident, decision)
                 rendered = render_surveillance_overlay(frame, tracks, decision, self._overlay_state(paused=self._paused))
 
@@ -635,7 +646,11 @@ class InferenceEngine:
             "recommended_action": inc.recommended_action,
             "is_demo_scenario": inc.is_demo_scenario,
             "scenario_id": inc.scenario_id,
-            "footage_type": self.scenario_spec.footage_type if self.scenario_spec is not None else "real",
+            "human_reviewed_label": self.scenario_spec.human_reviewed_severity if self.scenario_spec is not None else None,
+            "ai_prediction_severity": inc.ai_prediction_severity or inc.severity,
+            "prediction_agreement": inc.prediction_agreement,
+            "source_license": self.scenario_spec.source_license if self.scenario_spec is not None else None,
+            "footage_type": self.scenario_spec.footage_type if self.scenario_spec is not None else "REAL",
             "snapshot_path": str(snap_path),
             "timestamp": inc.created_at,
         }
