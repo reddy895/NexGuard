@@ -291,10 +291,10 @@ class GroundTruthEvaluator:
         return self.latest
 
     def should_trigger_demo_workflow(self, timestamp_sec: float) -> bool:
-        """True once playback crosses scenario event onset in JUDGE_SCENARIO mode."""
+        """True once playback crosses scenario event onset if real AI has not independently confirmed."""
         if self.evaluation_mode != EvaluationMode.JUDGE_SCENARIO:
             return False
-        if self.demo_workflow_triggered:
+        if self.ai_confirmed_ever or self.demo_workflow_triggered:
             return False
         if float(timestamp_sec) >= float(self.scenario.event_interval_sec[0]):
             self.demo_workflow_triggered = True
@@ -316,6 +316,12 @@ class GroundTruthEvaluator:
             "ai_prediction_severity": best_ai_sev,
             "ai_max_confidence": round(self.max_ai_confidence, 4),
             "expected_scenario_severity": self.scenario.expected_severity,
+            "human_reviewed_label": self.scenario.human_reviewed_severity,
+            "source_dataset": self.scenario.source_dataset,
+            "source_video_id": self.scenario.source_video_id,
+            "source_license": self.scenario.source_license,
+            "accident_category": self.scenario.accident_category,
+            "annotation_confidence": self.scenario.annotation_confidence,
             "agreement_status": self.latest.agreement_status,
             "demo_workflow_triggered": self.demo_workflow_triggered,
         }

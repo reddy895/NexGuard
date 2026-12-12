@@ -61,7 +61,7 @@ def test_ai_evaluation_mode_never_invents_incidents_from_metadata(tmp_path: Path
         source=str(scen.video_path),
         headless=True,
         realtime_playback=False,
-        max_frames=120,
+        max_frames=165,  # 6.6s @ 25 FPS crosses real HIGH clip onset (5.5s)
         detector=_RecordingDetector(),
         analyzer=_AlwaysNoneAnalyzer(),
         on_incident=lambda p: (dispatched.append(p), "NG-00001")[1],
