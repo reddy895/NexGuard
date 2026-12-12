@@ -191,27 +191,34 @@ test('formatIncidentMessage generates exact dynamic headers and fields for all 4
   assert.ok(escMsg.includes('SEVERITY ESCALATION: Incident upgraded from MODERATE to CRITICAL.'));
 });
 
-test('formatIncidentMessage formats Judge Demo LOW, MODERATE, and HIGH headers with synthetic designation', () => {
+test('formatIncidentMessage formats Judge Demo REAL CCTV headers with separated AI vs human-reviewed labels', () => {
   for (const [sev, hdr] of [
     ['LOW', 'NEXGUARD LOW SEVERITY ALERT'],
     ['MODERATE', 'NEXGUARD MODERATE ACCIDENT ALERT'],
     ['HIGH', 'NEXGUARD HIGH SEVERITY EMERGENCY ALERT'],
   ]) {
     const out = formatIncidentMessage({
-      incident_id: `NG-DEMO-${sev}`,
+      incident_id: `NG-CCTV-${sev}`,
       severity: sev,
       is_demo_scenario: true,
-      scenario_id: `DEMO-${sev}`,
-      footage_type: 'synthetic',
+      scenario_id: `CCTV-${sev}-01`,
+      footage_type: 'REAL',
+      ai_prediction_severity: 'MODERATE',
+      human_reviewed_label: sev,
+      prediction_agreement: sev === 'MODERATE' ? 'MATCH' : 'PARTIAL_MATCH',
+      source_license: 'Public domain',
       camera_id: 'CAM-01',
-      involved_track_ids: [1, 2],
-      confidence: 0.12,
+      involved_track_ids: [8],
+      confidence: 0.78,
       damage_assessment: 'UNKNOWN',
-      timestamp: '2026-12-11 22:00:00',
+      timestamp: '2026-12-12 18:00:00',
     });
     assert.ok(out.startsWith(hdr));
-    assert.ok(out.includes('[JUDGE DEMO — SYNTHETIC FOOTAGE | Scenario: DEMO-'));
-    assert.ok(out.includes('Accident Confidence: 12%'));
+    assert.ok(out.includes('[JUDGE DEMO — REAL FOOTAGE | Scenario: CCTV-'));
+    assert.ok(out.includes('AI Prediction: MODERATE'));
+    assert.ok(out.includes(`Human-Reviewed Label: ${sev}`));
+    assert.ok(out.includes('Source License: Public domain'));
+    assert.ok(out.includes('Accident Confidence: 78%'));
   }
 });
 
