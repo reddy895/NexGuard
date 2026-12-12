@@ -24,7 +24,11 @@ class IncidentCreate(BaseModel):
     recommended_action: str = ""
     is_demo_scenario: bool = False
     scenario_id: str | None = None
-    footage_type: str = "real"
+    human_reviewed_label: str | None = None
+    ai_prediction_severity: str | None = None
+    prediction_agreement: str | None = None
+    source_license: str | None = None
+    footage_type: str = "REAL"
     snapshot_path: str
     timestamp: str
 
