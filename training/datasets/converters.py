@@ -119,6 +119,64 @@ def write_converted_jsonl(records: list[ConvertedFrameAnnotation], output_path: 
     return out
 
 
+@dataclass(frozen=True)
+class TemporalEventInterval:
+    """Normalized clip-level temporal anomaly interval for real accident evaluation."""
+
+    dataset: str
+    video_id: str
+    event_start_timestamp: float
+    event_end_timestamp: float
+    accident_category: str
+    footage_type: str = "REAL"
+
+
+def extract_dota_temporal_intervals(metadata_path: str | Path, fps: float = 10.0) -> list[TemporalEventInterval]:
+    """Convert DoTA clip frame bounds into normalized temporal intervals in seconds."""
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    payload = json.loads(Path(metadata_path).read_text(encoding="utf-8"))
+    intervals: list[TemporalEventInterval] = []
+    for video_id, info in sorted(payload.items()):
+        start = int(info.get("anomaly_start", -1))
+        end = int(info.get("anomaly_end", -1))
+        if start < 0 or end < start:
+            continue
+        intervals.append(
+            TemporalEventInterval(
+                dataset="dota",
+                video_id=str(video_id),
+                event_start_timestamp=round(start / fps, 3),
+                event_end_timestamp=round(end / fps, 3),
+                accident_category=str(info.get("anomaly_class", "traffic_anomaly")),
+                footage_type="REAL",
+            )
+        )
+    return intervals
+
+
+def convert_accident_benchmark_real_to_intervals(dataset_root: str | Path) -> list[TemporalEventInterval]:
+    """Normalize ACCIDENT Benchmark `metadata-real.csv` rows into temporal event intervals."""
+    from training.datasets.accident_benchmark import load_accident_benchmark_real_metadata
+
+    clips = load_accident_benchmark_real_metadata(dataset_root, require_video_files=False)
+    intervals: list[TemporalEventInterval] = []
+    for clip in clips:
+        s_val = float(clip.event_start_sec) if clip.event_start_sec is not None else 0.0
+        e_val = float(clip.event_end_sec) if clip.event_end_sec is not None else s_val
+        intervals.append(
+            TemporalEventInterval(
+                dataset="accident_benchmark",
+                video_id=clip.video_id,
+                event_start_timestamp=s_val,
+                event_end_timestamp=e_val,
+                accident_category=clip.accident_category,
+                footage_type=clip.footage_type,
+            )
+        )
+    return intervals
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Convert DoTA, CCD, or DAD annotations to NexGuard JSONL")
     parser.add_argument("--format", required=True, choices=("dota", "ccd", "dad"))
