@@ -124,3 +124,45 @@ def test_letterbox_preserves_aspect_ratio_without_distortion() -> None:
     assert np.all(boxed[10, 500] == 0)  # top bar
     assert np.all(boxed[500, 500] == 180)  # centered image
     assert np.all(boxed[990, 500] == 0)  # bottom bar
+
+
+def test_judge_demo_hud_stays_compact_and_leaves_center_unobstructed() -> None:
+    frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+    dec = AccidentDecision(0.88, 0.90, 0.72, 0.84, "COLLISION_CUE", "CONFIRMED", True, 5, (8,))
+    inc = ManagedIncident(
+        incident_id="NG-00001",
+        involved_track_ids={8},
+        active_track_ids={8},
+        confidence=0.84,
+        severity="LOW",
+        severity_level=1,
+        severity_display="LEVEL 1 — LOW",
+        severity_confidence=0.78,
+        damage_assessment="UNKNOWN",
+    )
+    out = render_surveillance_overlay(
+        frame,
+        [TrackState(track_id=8, bbox=(620, 320, 790, 510), class_id=7, class_name="truck", confidence=0.91)],
+        dec,
+        OverlayState(
+            camera_id="CAM-01",
+            camera_location="Intersection",
+            processing_fps=19.2,
+            avg_latency_ms=34.0,
+            source_fps=29.97,
+            playback_fps=29.9,
+            whatsapp_status="CONNECTED",
+            lifecycle_state=IncidentLifecycleState.ACCIDENT_CONFIRMED,
+            involved_tracks={8: inc},
+            primary_incident=inc,
+            evaluation_mode="judge",
+            scenario_label="LOW SEVERITY ACCIDENT",
+            expected_severity="LOW",
+            ai_prediction_status="CONFIRMED",
+            ai_prediction_severity="LOW",
+            ai_confidence=0.84,
+            agreement_status="MATCH",
+        ),
+    )
+    # Center interior of 1280x720 road remains untouched by top-left HUD banner
+    assert np.all(out[360, 700] == 120)
