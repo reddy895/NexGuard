@@ -245,6 +245,11 @@ class ByteTracker:
         """Return all track IDs currently retained (visible or temporarily occluded)."""
         return {t.track_id for t in self.tracks}
 
+    @property
+    def total_tracks_created(self) -> int:
+        """Total unique vehicle tracks assigned since engine start or reset."""
+        return max(0, self._next_id - 1)
+
 
 def assess_kinematics(
     tracks: list[TrackState],
