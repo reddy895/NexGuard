@@ -250,12 +250,17 @@ class InferenceEngine:
                 if item is None:
                     continue
                 _, payload = item
-                _, captured_at, ai_frame = payload
+                frame_idx, captured_at, ai_frame = payload
                 self.delay_meter.add((time.monotonic() - captured_at) * 1000.0)
                 tick = self.limiter.pace()
                 self.fps_meter.tick(tick)
+                ai_ts = (
+                    float(frame_idx) / max(self.camera.source_fps or 30.0, 1.0)
+                    if not is_live
+                    else None
+                )
                 try:
-                    self.process_frame(ai_frame)
+                    self.process_frame(ai_frame, timestamp_sec=ai_ts)
                 except Exception as exc:
                     logger.error("Async AI worker error (continuing playback): %s", exc)
                 if self.max_frames is not None and self.frames_processed >= self.max_frames:
@@ -474,7 +479,12 @@ class InferenceEngine:
         with self._state_lock:
             tracks = self.tracker.update(detections, frame.shape)
             kinematics = assess_kinematics(tracks, frame.shape)
-            decision = self.analyzer.analyze(frame, kinematics, vehicle_count=len(tracks))
+            decision = self.analyzer.analyze(
+                frame,
+                kinematics,
+                vehicle_count=len(tracks),
+                now=timestamp_sec,
+            )
             self.frames_processed += 1
 
             # Always record independent AI severity prediction strictly from actual model outputs
@@ -510,7 +520,9 @@ class InferenceEngine:
             )
             new_incident: ManagedIncident | None = None
             if decision.accident_status == "CONFIRMED" and tracks:
-                involved = select_accident_involved_tracks(tracks, kinematics, frame.shape)
+                involved = decision.involved_track_ids or select_accident_involved_tracks(
+                    tracks, kinematics, frame.shape
+                )
                 if involved:
                     fh, fw = frame.shape[:2]
                     by_id = {t.track_id: t for t in tracks}
