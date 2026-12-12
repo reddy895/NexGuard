@@ -153,6 +153,7 @@ class VehicleDetector:
         if boxes is None or len(boxes) == 0:
             return []
 
+        fh, fw = frame.shape[:2]
         names = getattr(res, "names", None) or DEFAULT_CLASS_NAMES
         detections: list[Detection] = []
         xyxy_list = boxes.xyxy.cpu().tolist()
@@ -160,11 +161,19 @@ class VehicleDetector:
         cls_list = boxes.cls.cpu().tolist()
 
         for coords, conf, cls_raw in zip(xyxy_list, conf_list, cls_list):
+            x1 = max(0.0, min(float(fw), float(coords[0])))
+            y1 = max(0.0, min(float(fh), float(coords[1])))
+            x2 = max(0.0, min(float(fw), float(coords[2])))
+            y2 = max(0.0, min(float(fh), float(coords[3])))
+            if not (np.isfinite([x1, y1, x2, y2]).all()):
+                continue
+            if (x2 - x1) < 4.0 or (y2 - y1) < 4.0:
+                continue
             cid = int(cls_raw)
             cname = str(names.get(cid, DEFAULT_CLASS_NAMES.get(cid, f"class_{cid}"))) if isinstance(names, dict) else DEFAULT_CLASS_NAMES.get(cid, f"class_{cid}")
             detections.append(
                 Detection(
-                    bbox=(float(coords[0]), float(coords[1]), float(coords[2]), float(coords[3])),
+                    bbox=(x1, y1, x2, y2),
                     confidence=float(conf),
                     class_id=cid,
                     class_name=cname,
