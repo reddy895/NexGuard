@@ -114,3 +114,30 @@ def test_sudden_braking_without_collision_suppresses_false_positive() -> None:
         assert decision.accident_status != "CONFIRMED"
         assert decision.confirmed_now is False
 
+
+def test_causal_visual_kinematic_alignment_and_static_scene_suppression() -> None:
+    analyzer, sp, tm = _make_stub_analyzer(prob=0.92, confirm_frames=3, cooldown=30.0)
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    parked = KinematicAssessment("CONGESTION_OR_STOP", collision_score=0.0, braking_detected=False, congestion_detected=True, involved_track_ids=())
+
+    # Stationary parked cars with noisy visual score must NOT fire SUSPECTED repeatedly
+    d_parked = analyzer.analyze(frame, parked, vehicle_count=2, now=1.0)
+    assert d_parked.accident_status == "NONE"
+
+    # Real impact peak visually at t=5.0s followed 0.6s later by physical shock at t=5.6..5.8s
+    moving_normal = KinematicAssessment("NORMAL", collision_score=0.0, braking_detected=False, congestion_detected=False, involved_track_ids=())
+    sp.set_prob(0.94)
+    tm.set_prob(0.95)
+    analyzer.analyze(frame, moving_normal, vehicle_count=2, now=5.0)
+
+    sp.set_prob(0.35)
+    tm.set_prob(0.30)
+    kin_shock = KinematicAssessment("COLLISION_CUE", collision_score=0.75, braking_detected=True, congestion_detected=False, involved_track_ids=(8,), has_post_impact_anomaly=True)
+    d1 = analyzer.analyze(frame, kin_shock, vehicle_count=2, now=5.6)
+    d2 = analyzer.analyze(frame, moving_normal, vehicle_count=2, now=5.65)
+    d3 = analyzer.analyze(frame, moving_normal, vehicle_count=2, now=5.70)
+    assert d1.accident_status == "SUSPECTED"
+    assert d2.accident_status == "SUSPECTED"
+    assert d3.accident_status == "CONFIRMED"
+    assert d3.involved_track_ids == (8,)
+
