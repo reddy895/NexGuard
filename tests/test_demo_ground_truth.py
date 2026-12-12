@@ -87,7 +87,7 @@ def test_judge_scenario_mode_reports_disagreement_honestly_while_running_workflo
         source=str(scen.video_path),
         headless=True,
         realtime_playback=False,
-        max_frames=130,  # crosses 3.0s onset at 30 FPS (frame 90)
+        max_frames=280,  # crosses real moderate event_end_timestamp (11.0s @ 24 FPS)
         detector=_RecordingDetector(),
         analyzer=_AlwaysNoneAnalyzer(),
         on_incident=lambda p: (dispatched.append(p), "NG-00001")[1],

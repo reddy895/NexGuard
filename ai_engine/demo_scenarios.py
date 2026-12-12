@@ -291,12 +291,12 @@ class GroundTruthEvaluator:
         return self.latest
 
     def should_trigger_demo_workflow(self, timestamp_sec: float) -> bool:
-        """True once playback crosses scenario event onset if real AI has not independently confirmed."""
+        """True once playback crosses event_end_timestamp if real AI has not independently confirmed."""
         if self.evaluation_mode != EvaluationMode.JUDGE_SCENARIO:
             return False
         if self.ai_confirmed_ever or self.demo_workflow_triggered:
             return False
-        if float(timestamp_sec) >= float(self.scenario.event_interval_sec[0]):
+        if float(timestamp_sec) >= float(self.scenario.event_end_timestamp):
             self.demo_workflow_triggered = True
             return True
         return False

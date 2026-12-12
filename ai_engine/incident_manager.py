@@ -74,7 +74,7 @@ class IncidentManager:
         exit_grace_frames: int = 2,
         incident_cooldown_seconds: float = 30.0,
         spatial_merge_radius: float = 0.28,
-        min_camera_burst_seconds: float = 3.0,
+        min_camera_burst_seconds: float = 6.0,
     ) -> None:
         self.exit_grace_frames = max(0, exit_grace_frames)
         self.incident_cooldown_seconds = max(0.0, incident_cooldown_seconds)
@@ -162,6 +162,8 @@ class IncidentManager:
                 return inc
             if centroid is not None and inc.centroid is not None and 0.0 <= (now - inc.created_at_mono) <= 1.2:
                 return inc
+            if inc.is_demo_scenario and inc.centroid is None and (now - inc.created_at_mono) < self.incident_cooldown_seconds:
+                return inc
 
         # 2. Check recently cleared incidents inside cooldown window
         for inc in reversed(self._history):
@@ -171,6 +173,8 @@ class IncidentManager:
             if candidate_tracks and (inc.involved_track_ids & candidate_tracks):
                 return inc
             if self._dist(centroid, inc.centroid) <= self.spatial_merge_radius:
+                return inc
+            if inc.is_demo_scenario and inc.centroid is None:
                 return inc
         return None
 
@@ -190,9 +194,15 @@ class IncidentManager:
         track_set = {int(t) for t in involved_track_ids}
         existing = self.find_matching_incident(track_set, centroid, ts)
         if existing is not None:
-            existing.involved_track_ids.update(track_set)
-            if existing.incident_id in self._active:
-                existing.active_track_ids.update(track_set)
+            if existing.damage_assessment == "UNKNOWN (demo fallback)":
+                existing.involved_track_ids = set(track_set)
+                existing.active_track_ids = set(track_set)
+                existing.damage_assessment = damage_assessment
+                existing.created_at_mono = ts
+            else:
+                existing.involved_track_ids.update(track_set)
+                if existing.incident_id in self._active:
+                    existing.active_track_ids.update(track_set)
             existing.confidence = max(existing.confidence, float(confidence))
             if centroid is not None and existing.centroid is None:
                 existing.centroid = centroid
