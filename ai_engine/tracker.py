@@ -324,6 +324,25 @@ def assess_kinematics(
                 if max_decel >= decel_thresh * 0.7 or max_heading >= 30.0:
                     post_impact_anomaly = True
 
+    # Single-vehicle infrastructure impact / rollover (never triggered by straight braking alone)
+    for t in tracks:
+        if t.hits < 5 or t.prev_speed < 0.005:
+            continue
+        has_shock = t.deceleration >= decel_thresh * 0.6 and (
+            t.heading_change_deg >= 45.0 or t.aspect_change >= 0.12
+        )
+        has_rollover_shift = t.aspect_change >= 0.28 and t.deceleration >= decel_thresh * 0.4
+        if has_shock or has_rollover_shift:
+            decel_ratio = min(1.0, t.deceleration / max(decel_thresh * 1.4, 1e-6))
+            hdg_ratio = min(1.0, t.heading_change_deg / 120.0)
+            ar_ratio = min(1.0, t.aspect_change / 0.35)
+            single_score = min(0.85, 0.40 * decel_ratio + 0.35 * max(hdg_ratio, ar_ratio) + 0.20)
+            if single_score > best_pair_score:
+                best_pair_score = single_score
+            involved.add(t.track_id)
+            suspected.add(t.track_id)
+            post_impact_anomaly = True
+
     if best_pair_score >= 0.45:
         state = "COLLISION_CUE"
     elif braking:
