@@ -346,3 +346,64 @@ test('EmergencyDispatcher preserves tier recipients across disconnect queue retr
   }
 });
 
+test('Demo scenarios dispatch live to LOW, MODERATE, and HIGH recipients when productionDispatch is enabled', async () => {
+  const { base, config } = makeTempSeverityConfig();
+  // Explicitly verify config derived without WHATSAPP_DEMO_ALLOW_LIVE follows productionDispatch=true
+  assert.equal(config.demoAllowLive, true);
+
+  const dispatches = [];
+  const dispatcher = new EmergencyDispatcher({
+    config,
+    sessionManager: { state: 'READY', ready: true, authenticated: true },
+    transport: {
+      async sendAlert(args) {
+        dispatches.push({ digits: args.digits, chatId: args.chatId, caption: args.caption });
+        return {
+          provider: 'mock-authorized-test',
+          recipient_chat_id: args.chatId,
+          message_id: `demo-live-${dispatches.length}`,
+          ack: 1,
+          delivery_confirmed: true,
+          dispatch_status: 'DELIVERED',
+        };
+      },
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+
+  try {
+    const scenarios = [
+      ['NG-D-LOW', 'LOW', 'CCTV-LOW-01', '919380844493'],
+      ['NG-D-MOD', 'MODERATE', 'CCTV-MOD-02', '919448186093'],
+      ['NG-D-HIGH', 'HIGH', 'CCTV-HIGH-03', '919591152862'],
+    ];
+    for (const [id, sev, scenId, expectedDigits] of scenarios) {
+      const res = await dispatcher.dispatch(
+        {
+          incident_id: id,
+          severity: sev,
+          is_demo_scenario: true,
+          scenario_id: scenId,
+          footage_type: 'REAL',
+          confidence: 0.12,
+          camera_id: 'CAM-01',
+          camera_location: 'Main Road Junction',
+          timestamp: '2026-12-13 18:54:00',
+        },
+        { imageBuffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }
+      );
+      assert.equal(res.status, 'sent');
+      assert.equal(res.dispatch_status, 'DELIVERED');
+      assert.equal(res.recipient, expectedDigits);
+    }
+
+    assert.deepEqual(
+      dispatches.map((d) => d.digits),
+      ['919380844493', '919448186093', '919591152862']
+    );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+

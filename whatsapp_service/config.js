@@ -127,10 +127,14 @@ function loadConfig(env = process.env) {
   const highTarget = normalizeRecipient(env.WHATSAPP_HIGH_TARGET !== undefined ? env.WHATSAPP_HIGH_TARGET : SEVERITY_ROUTING_TABLE.HIGH.defaultTarget);
   const demoTarget = normalizeRecipient(env.WHATSAPP_DEMO_TARGET || '');
   const testMode = parseBool(env.NEXGUARD_TEST_MODE, false);
-  const demoAllowLive = testMode ? false : parseBool(env.WHATSAPP_DEMO_ALLOW_LIVE, false);
   const rawProd = env.WHATSAPP_PRODUCTION_DISPATCH;
   const productionDispatchExplicit = rawProd !== undefined && rawProd !== null && String(rawProd).trim() !== '';
   const productionDispatch = testMode ? false : parseBool(rawProd, true);
+  const rawDemoLive = env.WHATSAPP_DEMO_ALLOW_LIVE;
+  const demoAllowLiveExplicit = rawDemoLive !== undefined && rawDemoLive !== null && String(rawDemoLive).trim() !== '';
+  const demoAllowLive = testMode
+    ? false
+    : (demoAllowLiveExplicit ? parseBool(rawDemoLive, false) : productionDispatch);
 
   return {
     host: env.WHATSAPP_IPC_HOST || env.WHATSAPP_SERVICE_HOST || '127.0.0.1',
