@@ -296,3 +296,103 @@ def test_alert_bridge_routes_all_severities_and_escalates_across_real_node_ipc(t
         except subprocess.TimeoutExpired:
             proc.kill()
 
+
+def test_demo_involved_track_selector_prefers_moving_truck_over_stationary_car_and_locks_persistence(tmp_path: Path) -> None:
+    from ai_engine.demo_scenarios import DEFAULT_METADATA_PATH, EvaluationMode, get_scenario_by_key
+    from ai_engine.inference import InferenceEngine
+
+    vid = tmp_path / "dummy.mp4"
+    wr = cv2.VideoWriter(str(vid), cv2.VideoWriter_fourcc(*"mp4v"), 20.0, (1280, 720))
+    for _ in range(4):
+        wr.write(np.zeros((720, 1280, 3), dtype=np.uint8))
+    wr.release()
+
+    for key, expected_phone in (("low", "+919380844493"), ("moderate", "+919448186093"), ("high", "+919591152862")):
+        scen = get_scenario_by_key(key, DEFAULT_METADATA_PATH)
+        settings = Settings(
+            storage_dir=tmp_path / key,
+            incidents_dir=tmp_path / key / "inc",
+            snapshots_dir=tmp_path / key / "snap",
+            logs_dir=tmp_path / key / "logs",
+            test_mode=True,
+        )
+        eng = InferenceEngine(
+            settings=settings,
+            source=str(vid),
+            headless=True,
+            scenario_spec=scen,
+            evaluation_mode=EvaluationMode.JUDGE_SCENARIO,
+        )
+        # HUD shows routed recipient for that scenario tier, not hardcoded HIGH number
+        assert expected_phone in eng._get_whatsapp_status()
+
+    low_scen = get_scenario_by_key("low", DEFAULT_METADATA_PATH)
+    eng_low = InferenceEngine(
+        settings=Settings(
+            storage_dir=tmp_path / "sel",
+            incidents_dir=tmp_path / "sel/inc",
+            snapshots_dir=tmp_path / "sel/snap",
+            logs_dir=tmp_path / "sel/logs",
+            test_mode=True,
+        ),
+        source=str(vid),
+        headless=True,
+        scenario_spec=low_scen,
+        evaluation_mode=EvaluationMode.JUDGE_SCENARIO,
+    )
+    # Track 1 is stationary edge car; Track 4 is moving truck crashing under bridge
+    eng_low._track_evidence = {
+        1: {
+            "track_id": 1,
+            "class_name": "car",
+            "bbox": (1010.0, 530.0, 1275.0, 700.0),
+            "hits": 40,
+            "frames_seen": 40,
+            "avg_area": 45050.0,
+            "max_area": 45050.0,
+            "max_speed": 0.0004,
+            "last_speed": 0.0001,
+            "max_decel": 0.0002,
+            "max_heading": 1.0,
+            "max_aspect": 0.01,
+            "ever_collided": False,
+            "ever_suspected": False,
+            "last_seen_ts": 5.5,
+        },
+        4: {
+            "track_id": 4,
+            "class_name": "truck",
+            "bbox": (502.0, 329.0, 782.0, 588.0),
+            "hits": 25,
+            "frames_seen": 25,
+            "avg_area": 72520.0,
+            "max_area": 85000.0,
+            "max_speed": 0.0236,
+            "last_speed": 0.001,
+            "max_decel": 0.006,
+            "max_heading": 4.0,
+            "max_aspect": 0.15,
+            "ever_collided": False,
+            "ever_suspected": False,
+            "last_seen_ts": 6.5,
+        },
+    }
+    assert eng_low._select_demo_involved_tracks() == (4,)
+
+    # Demo fallback incident remains active even if occluded truck temporarily drops out
+    inc, is_new = eng_low.incident_manager.register_judge_scenario_incident(
+        scenario_id="CCTV-LOW-01",
+        expected_severity="LOW",
+        expected_severity_level=1,
+        involved_track_ids=(4,),
+        ai_confidence=0.12,
+        ai_prediction_severity="UNKNOWN",
+        prediction_agreement="DISAGREEMENT",
+    )
+    assert is_new is True
+    for _ in range(10):
+        cleared = eng_low.incident_manager.step_tracks(set())
+        assert cleared == []
+    assert eng_low.incident_manager.primary_active_incident() is inc
+
+
