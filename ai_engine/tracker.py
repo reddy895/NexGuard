@@ -289,6 +289,10 @@ def assess_kinematics(
     for i in range(len(tracks)):
         for j in range(i + 1, len(tracks)):
             a, b = tracks[i], tracks[j]
+            if min(a.confidence, b.confidence) < 0.30:
+                continue
+            if min(a.bbox[2] - a.bbox[0], b.bbox[2] - b.bbox[0]) < 35.0:
+                continue
             iou = compute_iou(a.bbox, b.bbox)
             dist = math.hypot(a.center[0] - b.center[0], a.center[1] - b.center[1]) / diag
             if iou < overlap_iou_thresh and dist > proximity_norm_thresh:
@@ -300,7 +304,14 @@ def assess_kinematics(
             rel_vx = a.vx - b.vx
             rel_vy = a.vy - b.vy
             rel_speed = math.hypot(rel_vx, rel_vy) / diag
-            either_moved_recently = max(a.prev_speed, b.prev_speed, a.speed, b.speed) >= 0.004
+            either_moved_recently = max(
+                a.prev_speed,
+                b.prev_speed,
+                a.speed,
+                b.speed,
+                max(list(a.speed_history)[-6:], default=0.0),
+                max(list(b.speed_history)[-6:], default=0.0),
+            ) >= 0.004
 
             # Passing vehicles without abrupt deceleration, spin, or severe overlap shock do NOT collide
             has_kinetic_shock = (max_decel >= decel_thresh * 0.7) or (
@@ -329,14 +340,19 @@ def assess_kinematics(
                 if max_decel >= decel_thresh * 0.7 or max_heading >= 30.0:
                     post_impact_anomaly = True
 
-    # Single-vehicle infrastructure impact / rollover (never triggered by straight braking alone)
+    # Single-vehicle infrastructure impact / rollover (never triggered by straight braking or tiny horizon jitter)
+    frame_area = max(float(w * h), 1.0)
     for t in tracks:
-        if t.hits < 5 or t.prev_speed < 0.005:
+        if t.hits < 5 or t.prev_speed < 0.005 or t.confidence < 0.35:
             continue
-        has_shock = t.deceleration >= decel_thresh * 0.6 and (
-            t.heading_change_deg >= 45.0 or t.aspect_change >= 0.12
+        bw = max(0.0, t.bbox[2] - t.bbox[0])
+        bh = max(0.0, t.bbox[3] - t.bbox[1])
+        if bw < 60.0 or bh < 50.0 or ((bw * bh) / frame_area) < 0.004:
+            continue
+        has_shock = t.deceleration >= decel_thresh * 0.72 and (
+            t.aspect_change >= 0.12 or (t.heading_change_deg >= 65.0 and t.aspect_change >= 0.08)
         )
-        has_rollover_shift = t.aspect_change >= 0.28 and t.deceleration >= decel_thresh * 0.4
+        has_rollover_shift = t.aspect_change >= 0.25 and t.deceleration >= decel_thresh * 0.5
         if has_shock or has_rollover_shift:
             decel_ratio = min(1.0, t.deceleration / max(decel_thresh * 1.4, 1e-6))
             hdg_ratio = min(1.0, t.heading_change_deg / 120.0)
@@ -394,6 +410,10 @@ def select_accident_involved_tracks(
     for i in range(len(tracks)):
         for j in range(i + 1, len(tracks)):
             a, b = tracks[i], tracks[j]
+            if min(a.confidence, b.confidence) < 0.30:
+                continue
+            if min(a.bbox[2] - a.bbox[0], b.bbox[2] - b.bbox[0]) < 35.0:
+                continue
             iou = compute_iou(a.bbox, b.bbox)
             dist = math.hypot(a.center[0] - b.center[0], a.center[1] - b.center[1]) / diag
             if iou >= 0.04 or dist <= 0.14:

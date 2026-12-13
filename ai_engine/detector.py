@@ -74,11 +74,13 @@ class VehicleDetector:
         imgsz: int = 640,
         classes: tuple[int, ...] = (2, 3, 5, 7),
         model_loader: Any = None,
+        tracking_low_confidence: float | None = None,
     ) -> None:
         self.weights = Path(weights)
         self.requested_device = device
         self.device = resolve_device(device)
         self.confidence = confidence
+        self.tracking_low_confidence = tracking_low_confidence
         self.iou = iou
         self.imgsz = imgsz
         self.classes = list(classes)
@@ -121,10 +123,11 @@ class VehicleDetector:
         if self._model is None:
             self.load()
 
+        infer_conf = min(self.confidence, self.tracking_low_confidence) if self.tracking_low_confidence is not None else self.confidence
         try:
             results = self._model.predict(
                 source=frame,
-                conf=self.confidence,
+                conf=infer_conf,
                 iou=self.iou,
                 imgsz=self.imgsz,
                 classes=self.classes,
@@ -137,7 +140,7 @@ class VehicleDetector:
                 self.device = "cpu"
                 results = self._model.predict(
                     source=frame,
-                    conf=self.confidence,
+                    conf=infer_conf,
                     iou=self.iou,
                     imgsz=self.imgsz,
                     classes=self.classes,

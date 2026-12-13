@@ -87,11 +87,15 @@ class InferenceEngine:
             weights=settings.detector_weights,
             device=settings.resolved_device(),
             confidence=settings.detector_confidence,
+            tracking_low_confidence=0.15,
             iou=settings.detector_iou,
             imgsz=settings.detector_imgsz,
             classes=settings.detector_classes,
         )
-        self.tracker = tracker or ByteTracker()
+        self.tracker = tracker or ByteTracker(
+            high_thresh=max(0.35, settings.detector_confidence),
+            low_thresh=0.15,
+        )
         self.analyzer = analyzer or AccidentAnalyzer(
             spatial_model_path=settings.spatial_model_path,
             temporal_model_path=settings.temporal_model_path,
@@ -148,6 +152,8 @@ class InferenceEngine:
         self._last_raw_frame: np.ndarray | None = None
         self._last_suspected_tracks: set[int] = set()
         self._last_ai_severity: SeverityAssessment | None = None
+        self._track_evidence: dict[int, dict[str, Any]] = {}
+        self._last_collision_track_ids: tuple[int, ...] = ()
         self.gt_evaluator: GroundTruthEvaluator | None = (
             GroundTruthEvaluator(scenario_spec, evaluation_mode) if scenario_spec is not None else None
         )
@@ -281,7 +287,18 @@ class InferenceEngine:
         return out_path
 
     def _get_whatsapp_status(self) -> str:
-        target_disp = format_international_phone(self.settings.whatsapp_target)
+        primary = self.incident_manager.primary_active_incident()
+        active_sev = (
+            primary.severity
+            if primary is not None
+            else (
+                self.incident_manager.history[-1].severity
+                if self.incident_manager.history
+                else (self.scenario_spec.expected_severity if self.scenario_spec is not None else None)
+            )
+        )
+        routed = self.settings.target_for_severity(active_sev) if active_sev else None
+        target_disp = format_international_phone(routed) if routed else ""
         if self.settings.test_mode:
             return f"TEST MODE ({target_disp})" if target_disp else "TEST MODE"
         if self._whatsapp_status_fn is not None:
@@ -444,6 +461,165 @@ class InferenceEngine:
             if status is not None:
                 self.incident_manager.sync_dispatch_status(inc.incident_id, status)
 
+    def _record_track_evidence(
+        self,
+        tracks: list[TrackState],
+        kinematics: KinematicAssessment,
+        decision: AccidentDecision,
+        timestamp_sec: float,
+    ) -> None:
+        collided = set(decision.involved_track_ids) | set(kinematics.involved_track_ids)
+        suspected = set(decision.suspected_track_ids) | set(kinematics.suspected_track_ids)
+        if collided:
+            self._last_collision_track_ids = tuple(sorted(collided))
+        for t in tracks:
+            entry = self._track_evidence.get(t.track_id)
+            spd = max(float(t.speed), float(t.prev_speed))
+            bw = max(0.0, t.bbox[2] - t.bbox[0])
+            bh = max(0.0, t.bbox[3] - t.bbox[1])
+            if entry is None:
+                self._track_evidence[t.track_id] = {
+                    "track_id": t.track_id,
+                    "class_name": t.class_name,
+                    "bbox": t.bbox,
+                    "hits": int(t.hits),
+                    "frames_seen": 1,
+                    "area_sum": float(bw * bh),
+                    "avg_area": float(bw * bh),
+                    "max_area": float(bw * bh),
+                    "max_speed": spd,
+                    "last_speed": float(t.speed),
+                    "max_decel": float(t.deceleration),
+                    "max_heading": float(t.heading_change_deg),
+                    "max_aspect": float(t.aspect_change),
+                    "ever_collided": t.track_id in collided,
+                    "ever_suspected": t.track_id in suspected,
+                    "last_seen_ts": float(timestamp_sec),
+                }
+            else:
+                entry["class_name"] = t.class_name
+                entry["bbox"] = t.bbox
+                entry["hits"] = max(int(entry["hits"]), int(t.hits))
+                entry["frames_seen"] = int(entry["frames_seen"]) + 1
+                entry["area_sum"] = float(entry["area_sum"]) + float(bw * bh)
+                entry["avg_area"] = float(entry["area_sum"]) / max(1, int(entry["frames_seen"]))
+                entry["max_area"] = max(float(entry["max_area"]), float(bw * bh))
+                entry["max_speed"] = max(float(entry["max_speed"]), spd)
+                entry["last_speed"] = float(t.speed)
+                entry["max_decel"] = max(float(entry["max_decel"]), float(t.deceleration))
+                entry["max_heading"] = max(float(entry["max_heading"]), float(t.heading_change_deg))
+                entry["max_aspect"] = max(float(entry["max_aspect"]), float(t.aspect_change))
+                entry["ever_collided"] = bool(entry["ever_collided"] or (t.track_id in collided))
+                entry["ever_suspected"] = bool(entry["ever_suspected"] or (t.track_id in suspected))
+                entry["last_seen_ts"] = float(timestamp_sec)
+
+    def _select_demo_involved_tracks(self) -> tuple[int, ...]:
+        if self.scenario_spec is None:
+            return ()
+        if self.scenario_spec.known_involved_track_ids:
+            return self.scenario_spec.known_involved_track_ids
+
+        ev_list = list(self._track_evidence.values())
+        if not ev_list:
+            return self._last_collision_track_ids
+
+        start_ts = max(0.0, float(self.scenario_spec.event_start_timestamp) - 1.5)
+        recent = [e for e in ev_list if float(e["last_seen_ts"]) >= start_ts] or ev_list
+        cat = str(self.scenario_spec.accident_category or "").lower()
+
+        if any(tok in cat for tok in ("truck", "clearance", "rollover")):
+            collided_heavy = [
+                tid
+                for tid in self._last_collision_track_ids
+                if tid in self._track_evidence
+                and str(self._track_evidence[tid]["class_name"]).lower() in {"truck", "bus"}
+                and float(self._track_evidence[tid]["max_area"]) >= 6000.0
+            ]
+            if collided_heavy:
+                return tuple(sorted(collided_heavy))
+            heavy_movers = [
+                e
+                for e in recent
+                if str(e["class_name"]).lower() in {"truck", "bus"}
+                and int(e["hits"]) >= 3
+                and float(e["max_area"]) >= 6000.0
+                and float(e["max_speed"]) >= 0.0025
+            ]
+            if heavy_movers:
+                heavy_movers.sort(
+                    key=lambda e: (
+                        bool(e["ever_collided"]),
+                        bool(e["ever_suspected"]),
+                        float(e["max_area"]),
+                        float(e["max_decel"]),
+                        float(e["max_speed"]),
+                    ),
+                    reverse=True,
+                )
+                return (int(heavy_movers[0]["track_id"]),)
+
+        if self._last_collision_track_ids:
+            fg_collided = [
+                tid
+                for tid in self._last_collision_track_ids
+                if tid in self._track_evidence
+                and int(self._track_evidence[tid]["frames_seen"]) >= 10
+                and float(self._track_evidence[tid]["avg_area"]) >= 12000.0
+            ]
+            if fg_collided:
+                return tuple(sorted(fg_collided))
+
+        if any(tok in cat for tok in ("multi", "rear_end", "collision")):
+            from ai_engine.detector import compute_iou
+            best_pair: tuple[float, tuple[int, int]] | None = None
+            candidates = [
+                e for e in recent if int(e["frames_seen"]) >= 10 and float(e["avg_area"]) >= 12000.0
+            ]
+            if len(candidates) < 2:
+                candidates = [
+                    e for e in recent if int(e["hits"]) >= 5 and float(e["avg_area"]) >= 6000.0
+                ]
+            for i in range(len(candidates)):
+                for j in range(i + 1, len(candidates)):
+                    a, b = candidates[i], candidates[j]
+                    if max(float(a["max_speed"]), float(b["max_speed"])) < 0.004:
+                        continue
+                    iou = compute_iou(a["bbox"], b["bbox"])
+                    ax, ay = (a["bbox"][0] + a["bbox"][2]) * 0.5, (a["bbox"][1] + a["bbox"][3]) * 0.5
+                    bx, by = (b["bbox"][0] + b["bbox"][2]) * 0.5, (b["bbox"][1] + b["bbox"][3]) * 0.5
+                    dist = ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+                    decel_bonus = 10.0 * (min(0.03, float(a["max_decel"])) + min(0.03, float(b["max_decel"])))
+                    area_bonus = 0.35 * min(1.0, (float(a["avg_area"]) + float(b["avg_area"])) / 90000.0)
+                    pair_score = iou * 4.0 + max(0.0, 1.0 - dist / 450.0) + decel_bonus + area_bonus
+                    if iou > 0.0 or dist <= 320.0:
+                        pair = tuple(sorted((int(a["track_id"]), int(b["track_id"]))))
+                        if best_pair is None or pair_score > best_pair[0]:
+                            best_pair = (pair_score, pair)
+            if best_pair is not None:
+                return best_pair[1]
+
+        movers = [
+            e
+            for e in recent
+            if int(e["hits"]) >= 5
+            and float(e["avg_area"]) >= 6000.0
+            and (bool(e["ever_collided"]) or bool(e["ever_suspected"]) or float(e["max_speed"]) >= 0.003)
+        ]
+        if movers:
+            movers.sort(
+                key=lambda e: (
+                    bool(e["ever_collided"]),
+                    bool(e["ever_suspected"]),
+                    min(0.03, float(e["max_decel"])),
+                    float(e["max_area"]),
+                    float(e["max_speed"]),
+                ),
+                reverse=True,
+            )
+            limit = 2 if any(tok in cat for tok in ("multi", "rear_end", "collision")) else 1
+            return tuple(sorted(int(e["track_id"]) for e in movers[:limit]))
+        return ()
+
     def _maybe_trigger_judge_demo(self, frame: np.ndarray, timestamp_sec: float) -> None:
         """Trigger deterministic Judge Scenario incident workflow at scenario interval onset.
 
@@ -460,11 +636,12 @@ class InferenceEngine:
             ai_conf = self._last_decision.combined_confidence if self._last_decision is not None else 0.0
             ai_sev = self._last_ai_severity.level.value if self._last_ai_severity is not None else "UNKNOWN"
             agreement = self.gt_evaluator.latest.agreement_status
+            involved_ids = self._select_demo_involved_tracks()
             inc, is_new = self.incident_manager.register_judge_scenario_incident(
                 scenario_id=self.scenario_spec.scenario_id,
                 expected_severity=self.scenario_spec.expected_severity,
                 expected_severity_level=self.scenario_spec.expected_severity_level,
-                involved_track_ids=self.scenario_spec.known_involved_track_ids or (1, 2),
+                involved_track_ids=involved_ids,
                 ai_confidence=ai_conf,
                 ai_prediction_severity=ai_sev,
                 prediction_agreement=agreement,
@@ -501,6 +678,7 @@ class InferenceEngine:
                 involved_tracks=ai_involved,
             )
             ts_val = timestamp_sec if timestamp_sec is not None else self.camera.current_timestamp_sec
+            self._record_track_evidence(tracks, kinematics, decision, ts_val)
             if self.gt_evaluator is not None:
                 self.gt_evaluator.observe(
                     timestamp_sec=ts_val,
@@ -548,7 +726,12 @@ class InferenceEngine:
             # 3. Assess damage & check severity upgrades on ongoing active accident tracks
             escalations: list[tuple[ManagedIncident, str]] = []
             for inc in self.incident_manager.active_incidents:
-                if inc.is_demo_scenario and (self.gt_evaluator is None or not self.gt_evaluator.ai_confirmed_ever):
+                if inc.is_demo_scenario and (
+                    inc.demo_fallback_locked
+                    or inc.damage_assessment == "UNKNOWN (demo fallback)"
+                    or self.gt_evaluator is None
+                    or not self.gt_evaluator.ai_confirmed_ever
+                ):
                     continue
                 if inc is not new_incident:
                     dmg_res = self._assess_incident_damage(frame, tracks, inc, force=False)
@@ -814,6 +997,8 @@ class InferenceEngine:
                     self.incident_manager.reset()
                     self.active_incident_id = None
                     self._last_suspected_tracks = set()
+                    self._track_evidence.clear()
+                    self._last_collision_track_ids = ()
                 self._snapshot_notice = "Incident tracking reset"
                 self._snapshot_notice_until = time.monotonic() + 2.5
                 logger.info("Incident tracking reset by user")

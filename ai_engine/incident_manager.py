@@ -48,6 +48,7 @@ class ManagedIncident:
     ai_prediction_severity: str | None = None
     ai_confidence: float = 0.0
     is_demo_scenario: bool = False
+    demo_fallback_locked: bool = False
     prediction_agreement: str | None = None
     state: IncidentLifecycleState = IncidentLifecycleState.ACCIDENT_CONFIRMED
     alert_dispatched: bool = False
@@ -162,7 +163,7 @@ class IncidentManager:
                 return inc
             if centroid is not None and inc.centroid is not None and 0.0 <= (now - inc.created_at_mono) <= 2.5:
                 return inc
-            if inc.is_demo_scenario and inc.centroid is None and (now - inc.created_at_mono) < self.incident_cooldown_seconds:
+            if inc.is_demo_scenario and (inc.demo_fallback_locked or inc.centroid is None) and (now - inc.created_at_mono) < self.incident_cooldown_seconds:
                 return inc
 
         # 2. Check recently cleared incidents inside cooldown window
@@ -174,7 +175,7 @@ class IncidentManager:
                 return inc
             if self._dist(centroid, inc.centroid) <= self.spatial_merge_radius:
                 return inc
-            if inc.is_demo_scenario and inc.centroid is None:
+            if inc.is_demo_scenario and (inc.demo_fallback_locked or inc.centroid is None):
                 return inc
         return None
 
@@ -194,6 +195,8 @@ class IncidentManager:
         track_set = {int(t) for t in involved_track_ids}
         existing = self.find_matching_incident(track_set, centroid, ts)
         if existing is not None:
+            if existing.demo_fallback_locked:
+                return existing, False
             if existing.damage_assessment == "UNKNOWN (demo fallback)":
                 existing.involved_track_ids = set(track_set)
                 existing.active_track_ids = set(track_set)
@@ -326,6 +329,7 @@ class IncidentManager:
             ai_prediction_severity=ai_prediction_severity,
             ai_confidence=float(ai_confidence),
             is_demo_scenario=True,
+            demo_fallback_locked=True,
             prediction_agreement=prediction_agreement,
             state=IncidentLifecycleState.ACCIDENT_CONFIRMED,
             alert_pending=True,
@@ -468,6 +472,9 @@ class IncidentManager:
             inc.exited_track_ids = set(exited_now)
 
             if not inc.active_track_ids and inc.involved_track_ids:
+                if inc.is_demo_scenario:
+                    # Keep confirmed demo incident highlight/status active when crashed vehicles enter shadow or occlude
+                    continue
                 inc.frames_since_last_seen += 1
                 if inc.frames_since_last_seen > self.exit_grace_frames:
                     inc.state = IncidentLifecycleState.INCIDENT_CLEARED

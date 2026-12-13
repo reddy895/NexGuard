@@ -190,6 +190,16 @@ class AccidentAnalyzer:
         if kinematics.motion_state == "COLLISION_CUE" and effective_visual >= 0.45:
             combined = min(1.0, max(combined, 0.55 * effective_visual + 0.45 * effective_kin))
 
+        # Strong sustained multi-vehicle physical collision cues confirm even when camera angle yields low visual CNN score
+        active_involved = kinematics.involved_track_ids or self._recent_involved_tracks
+        if (
+            kinematics.motion_state == "COLLISION_CUE"
+            and len(active_involved) >= 2
+            and kinematics.has_post_impact_anomaly
+            and effective_kin >= 0.72
+        ):
+            combined = min(1.0, max(combined, 0.30 * effective_visual + 0.75 * effective_kin))
+
         # Mandatory multi-signal gate: never confirm an accident from visual score alone without physical interaction
         has_physical_collision = effective_kin >= 0.30 or (
             kinematics.has_post_impact_anomaly and effective_kin >= 0.22
@@ -204,7 +214,6 @@ class AccidentAnalyzer:
                 self._confirmed = False
 
         confirmed_now = False
-        active_involved = kinematics.involved_track_ids or self._recent_involved_tracks
         suspected_ids = kinematics.suspected_track_ids or active_involved
 
         # Suppress false SUSPECTED alerts on stationary parked vehicles when no motion anomaly exists
