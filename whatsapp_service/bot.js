@@ -51,8 +51,14 @@ function createServer({ config, sessionManager, dispatcher }) {
       test_mode: Boolean(config.testMode),
       target_configured: Boolean(config.target && !/x/i.test(config.target)),
       target_display: config.targetDisplay || config.target,
+      severity_targets: {
+        LOW: config.lowTargetDisplay || config.lowTarget || null,
+        MODERATE: config.moderateTargetDisplay || config.moderateTarget || null,
+        HIGH: config.highTargetDisplay || config.highTarget || null,
+      },
       pending_incidents: dispatcher.pendingCount(),
       failed_incidents: typeof dispatcher.failedCount === 'function' ? dispatcher.failedCount() : 0,
+      review_incidents: typeof dispatcher.reviewCount === 'function' ? dispatcher.reviewCount() : 0,
       last_error: sessionManager.lastError || null,
       last_ready_at: sessionManager.lastReadyAt || null,
       checked_at: new Date().toISOString(),
@@ -68,8 +74,14 @@ function createServer({ config, sessionManager, dispatcher }) {
       production_dispatch: Boolean(config.productionDispatch),
       test_mode: Boolean(config.testMode),
       target_configured: Boolean(config.target && !/x/i.test(config.target)),
+      severity_targets: {
+        LOW: config.lowTargetDisplay || config.lowTarget || null,
+        MODERATE: config.moderateTargetDisplay || config.moderateTarget || null,
+        HIGH: config.highTargetDisplay || config.highTarget || null,
+      },
       pending_incidents: dispatcher.pendingCount(),
       failed_incidents: typeof dispatcher.failedCount === 'function' ? dispatcher.failedCount() : 0,
+      review_incidents: typeof dispatcher.reviewCount === 'function' ? dispatcher.reviewCount() : 0,
     });
   });
 

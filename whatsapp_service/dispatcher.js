@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { normalizeRecipient, validateRecipient } = require('./config');
+const { normalizeRecipient, validateRecipient, resolveSeverityRouting } = require('./config');
 const { formatIncidentMessage } = require('./formatter');
 
 const SEVERITY_PRIORITY = Object.freeze({
@@ -172,11 +172,116 @@ class EmergencyDispatcher {
     fs.mkdirSync(config.logsDir, { recursive: true });
     this.ledgerPath = path.join(config.sessionDir, 'dispatch_ledger.json');
     this.pendingPath = path.join(config.sessionDir, 'pending_incidents.json');
+    this.incidentRecipientsPath = path.join(config.sessionDir, 'incident_recipients.json');
+    this.reviewQueuePath = path.join(config.sessionDir, 'review_incidents.json');
     this.logPath = path.join(config.logsDir, 'whatsapp_dispatch.jsonl');
     this._ledger = this._readJson(this.ledgerPath, {});
     this._pending = this._readJson(this.pendingPath, []);
+    this._incidentRecipients = this._readJson(this.incidentRecipientsPath, {});
+    this._reviewQueue = this._readJson(this.reviewQueuePath, []);
     this._retryTimer = null;
     this._flushing = false;
+  }
+
+  _recordIncidentRecipientMapping(
+    incidentId,
+    {
+      severity,
+      tier = null,
+      recipient = null,
+      recipientChatId = null,
+      dispatchKey = incidentId,
+      dispatchStatus,
+      isEscalation = false,
+      previousSeverity = null,
+      messageId = null,
+      error = null,
+    }
+  ) {
+    const existing = this._incidentRecipients[incidentId] || {
+      incident_id: incidentId,
+      initial_severity: severity,
+      current_severity: severity,
+      current_recipient: recipient || null,
+      recipients_notified: [],
+      history: [],
+    };
+    existing.current_severity = severity;
+    if (recipient) {
+      existing.current_recipient = recipient;
+    }
+    const item = {
+      dispatch_key: dispatchKey,
+      severity,
+      routing_tier: tier,
+      recipient: recipient || null,
+      recipient_chat_id: recipientChatId || (recipient ? `${recipient}@c.us` : null),
+      dispatch_status: dispatchStatus,
+      is_escalation: Boolean(isEscalation),
+      previous_severity: previousSeverity || null,
+      message_id: messageId || null,
+      error: error || null,
+      updated_at: new Date().toISOString(),
+    };
+    const idx = existing.history.findIndex((h) => h.dispatch_key === dispatchKey);
+    if (idx >= 0) {
+      existing.history[idx] = item;
+    } else {
+      existing.history.push(item);
+    }
+    const sentStatuses = new Set(['SENT', 'ACCEPTED', 'SUBMITTED', 'DELIVERED', 'SIMULATED', 'DEMO_SAFE']);
+    if (recipient && sentStatuses.has(dispatchStatus) && !existing.recipients_notified.includes(recipient)) {
+      existing.recipients_notified.push(recipient);
+    }
+    this._incidentRecipients[incidentId] = existing;
+    this._writeJson(this.incidentRecipientsPath, this._incidentRecipients);
+    return existing;
+  }
+
+  getIncidentRecipientMapping(incidentId) {
+    return this._incidentRecipients[incidentId] || null;
+  }
+
+  _recordForReview(incident, attachment, ledgerKey, severity, reason, isEsc) {
+    const id = incident.incident_id;
+    const now = new Date().toISOString();
+    const snapshotPath = this._persistPendingSnapshot(id, attachment) || incident.snapshot_path || null;
+    const record = {
+      status: 'review_required',
+      dispatch_status: 'REVIEW_REQUIRED',
+      incident_id: id,
+      dispatch_key: ledgerKey,
+      severity,
+      routing_tier: 'UNKNOWN',
+      is_escalation: Boolean(isEsc),
+      recipient: null,
+      recipient_valid: false,
+      reason,
+      camera_id: incident.camera_id || null,
+      camera_location: incident.camera_location || null,
+      confidence: incident.confidence ?? null,
+      snapshot_path: snapshotPath,
+      has_image: Boolean(attachment.imageBuffer || attachment.imagePath || snapshotPath),
+      recorded_at: now,
+    };
+    if (!this._reviewQueue.some((item) => (item.dispatch_key || item.incident_id) === ledgerKey)) {
+      this._reviewQueue.push(record);
+      this._writeJson(this.reviewQueuePath, this._reviewQueue);
+    }
+    this._ledger[ledgerKey] = record;
+    this._writeJson(this.ledgerPath, this._ledger);
+    this._recordIncidentRecipientMapping(id, {
+      severity,
+      tier: 'UNKNOWN',
+      recipient: null,
+      dispatchKey: ledgerKey,
+      dispatchStatus: 'REVIEW_REQUIRED',
+      isEscalation: isEsc,
+      previousSeverity: incident.previous_severity || null,
+    });
+    this._appendLog(record);
+    this.logger.info(`[WHATSAPP] ${id} (${severity}) recorded for manual review; alert not dispatched`);
+    return record;
   }
 
   _readJson(filePath, fallback) {
@@ -265,6 +370,10 @@ class EmergencyDispatcher {
     this.logger.info('[WHATSAPP] Incident retained in retry queue');
   }
 
+  reviewCount() {
+    return this._reviewQueue.length;
+  }
+
   pendingCount() {
     return this._pending.filter((p) => p.dispatch_status !== 'FAILED').length;
   }
@@ -324,7 +433,8 @@ class EmergencyDispatcher {
           flushed += 1;
         } catch (err) {
           this.logger.error(`[WHATSAPP ERROR] Pending flush error for ${item.incident_id}: ${err.message}`);
-          const entry = this._pending.find((p) => p.incident_id === item.incident_id);
+          const itemKey = item.dispatch_key || item.incident_id;
+          const entry = this._pending.find((p) => (p.dispatch_key || p.incident_id) === itemKey);
           if (entry && (!entry.next_retry_at || entry.last_error !== err.message)) {
             this._retainPending(
               item.message_payload || item,
@@ -349,7 +459,10 @@ class EmergencyDispatcher {
       throw new DispatchError('Missing incident_id', 'INVALID_PAYLOAD', 400);
     }
     const isEsc = incident.is_escalation === true || incident.is_escalation === 'true';
-    const sev = String(incident.severity || 'UNKNOWN').toUpperCase();
+    const hasSeverityField = incident.severity !== undefined
+      && incident.severity !== null
+      && String(incident.severity).trim() !== '';
+    const sev = hasSeverityField ? String(incident.severity).trim().toUpperCase() : 'UNKNOWN';
     const ledgerKey = incident.dispatch_key || (isEsc ? `${id}:ESCALATION:${sev}` : id);
 
     if (this._ledger[ledgerKey] && this._ledger[ledgerKey].dispatch_status !== 'FAILED') {
@@ -363,10 +476,38 @@ class EmergencyDispatcher {
 
     this.logger.info(`[WHATSAPP] Incident received: ${id} (severity=${sev}${isEsc ? ', escalation' : ''})`);
     const isDemo = incident.is_demo_scenario === true || incident.is_demo_scenario === 'true';
+    const hasTierTargets = Boolean(this.config && (this.config.lowTarget || this.config.moderateTarget || this.config.highTarget));
+    const useLegacyUnspecified = !hasSeverityField && !hasTierTargets;
+
+    let routing;
+    if (useLegacyUnspecified) {
+      const legacyTarget = normalizeRecipient(
+        isDemo && this.config.demoTarget ? this.config.demoTarget : (incident.target || this.config.target)
+      );
+      routing = {
+        routable: true,
+        tier: 'LEGACY',
+        severity: 'LEGACY_UNSPECIFIED',
+        target: legacyTarget,
+        targetDisplay: legacyTarget ? `+${legacyTarget}` : '',
+        fieldName: 'WHATSAPP_TARGET',
+        validation: validateRecipient(legacyTarget, 'WHATSAPP_TARGET'),
+      };
+    } else {
+      routing = resolveSeverityRouting(sev, this.config, {
+        isDemo,
+        demoTarget: this.config.demoTarget,
+        explicitTarget: incident.target,
+      });
+    }
+
+    if (!routing.routable) {
+      return this._recordForReview(incident, attachment, ledgerKey, sev, routing.reason, isEsc);
+    }
+
     const messageText = formatIncidentMessage(incident);
-    const preferredTarget = isDemo && this.config.demoTarget ? this.config.demoTarget : (incident.target || this.config.target);
-    const targetOverride = normalizeRecipient(preferredTarget);
-    const recipient = validateRecipient(targetOverride);
+    const targetOverride = routing.target;
+    const recipient = routing.validation;
 
     if (isDemo && !this.config.demoAllowLive && !this.config.demoTarget) {
       const reason = 'Judge demo safe dispatcher (WHATSAPP_DEMO_ALLOW_LIVE=false)';
@@ -376,6 +517,10 @@ class EmergencyDispatcher {
         incident_id: id,
         dispatch_key: ledgerKey,
         severity: sev,
+        routing_tier: routing.tier,
+        recipient: targetOverride || null,
+        recipient_display: routing.targetDisplay || null,
+        routing_env_key: routing.fieldName,
         is_demo_scenario: true,
         scenario_id: incident.scenario_id || null,
         reason,
@@ -385,6 +530,15 @@ class EmergencyDispatcher {
       };
       this._ledger[ledgerKey] = record;
       this._writeJson(this.ledgerPath, this._ledger);
+      this._recordIncidentRecipientMapping(id, {
+        severity: sev,
+        tier: routing.tier,
+        recipient: targetOverride || null,
+        dispatchKey: ledgerKey,
+        dispatchStatus: 'DEMO_SAFE',
+        isEscalation: isEsc,
+        previousSeverity: incident.previous_severity || null,
+      });
       this._appendLog({ ...record, message_preview: messageText.slice(0, 140) });
       this.logger.info(`[WHATSAPP DEMO] Demo alert handled safely for ${id} (${reason})`);
       return record;
@@ -400,7 +554,12 @@ class EmergencyDispatcher {
         incident_id: id,
         dispatch_key: ledgerKey,
         severity: sev,
+        routing_tier: routing.tier,
+        routing_env_key: routing.fieldName,
+        recipient: targetOverride || null,
+        recipient_display: routing.targetDisplay || null,
         is_escalation: isEsc,
+        previous_severity: incident.previous_severity || null,
         reason,
         recipient_valid: recipient.valid,
         has_image: Boolean(attachment.imageBuffer || attachment.imagePath),
@@ -408,14 +567,43 @@ class EmergencyDispatcher {
       };
       this._ledger[ledgerKey] = record;
       this._writeJson(this.ledgerPath, this._ledger);
+      this._recordIncidentRecipientMapping(id, {
+        severity: sev,
+        tier: routing.tier,
+        recipient: targetOverride || null,
+        dispatchKey: ledgerKey,
+        dispatchStatus: 'SIMULATED',
+        isEscalation: isEsc,
+        previousSeverity: incident.previous_severity || null,
+      });
       this._appendLog({ ...record, message_preview: messageText.slice(0, 120) });
-      this.logger.info(`[WHATSAPP] Simulated dispatch for ${id} (${reason})`);
+      this.logger.info(`[WHATSAPP] Simulated dispatch for ${id} -> ${routing.targetDisplay || targetOverride} (${reason})`);
       return record;
     }
 
     if (!recipient.valid) {
       this._retainPending(incident, attachment, messageText, targetOverride, recipient.reason, 'FAILED');
-      this._appendLog({ status: 'failed', dispatch_status: 'FAILED', incident_id: id, dispatch_key: ledgerKey, code: 'INVALID_RECIPIENT', error: recipient.reason });
+      this._recordIncidentRecipientMapping(id, {
+        severity: sev,
+        tier: routing.tier,
+        recipient: targetOverride || null,
+        dispatchKey: ledgerKey,
+        dispatchStatus: 'FAILED',
+        isEscalation: isEsc,
+        previousSeverity: incident.previous_severity || null,
+        error: recipient.reason,
+      });
+      this._appendLog({
+        status: 'failed',
+        dispatch_status: 'FAILED',
+        incident_id: id,
+        dispatch_key: ledgerKey,
+        severity: sev,
+        routing_tier: routing.tier,
+        recipient: targetOverride || null,
+        code: 'INVALID_RECIPIENT',
+        error: recipient.reason,
+      });
       this.logger.error(`[WHATSAPP ERROR] ${recipient.reason}`);
       throw new DispatchError(recipient.reason, 'INVALID_RECIPIENT', 400);
     }
@@ -423,7 +611,28 @@ class EmergencyDispatcher {
     if (!this.session.ready || this.session.state !== 'READY') {
       const reason = `WhatsApp is disconnected (state=${this.session.state})`;
       this._retainPending(incident, attachment, messageText, targetOverride, reason, 'QUEUED');
-      this._appendLog({ status: 'failed', dispatch_status: 'QUEUED', incident_id: id, dispatch_key: ledgerKey, code: 'WHATSAPP_DISCONNECTED', error: reason });
+      this._recordIncidentRecipientMapping(id, {
+        severity: sev,
+        tier: routing.tier,
+        recipient: targetOverride,
+        recipientChatId: recipient.chatId,
+        dispatchKey: ledgerKey,
+        dispatchStatus: 'QUEUED',
+        isEscalation: isEsc,
+        previousSeverity: incident.previous_severity || null,
+        error: reason,
+      });
+      this._appendLog({
+        status: 'failed',
+        dispatch_status: 'QUEUED',
+        incident_id: id,
+        dispatch_key: ledgerKey,
+        severity: sev,
+        routing_tier: routing.tier,
+        recipient: targetOverride,
+        code: 'WHATSAPP_DISCONNECTED',
+        error: reason,
+      });
       this.logger.error(`[WHATSAPP ERROR] ${reason}`);
       throw new DispatchError(reason, 'WHATSAPP_DISCONNECTED', 503);
     }
@@ -445,8 +654,12 @@ class EmergencyDispatcher {
         incident_id: id,
         dispatch_key: ledgerKey,
         severity: sev,
+        routing_tier: routing.tier,
+        routing_env_key: routing.fieldName,
         is_escalation: isEsc,
+        previous_severity: incident.previous_severity || null,
         recipient: targetOverride,
+        recipient_display: routing.targetDisplay,
         recipient_chat_id: result.recipient_chat_id || recipient.chatId,
         provider: result.provider,
         message_id: result.message_id,
@@ -459,16 +672,43 @@ class EmergencyDispatcher {
       this._writeJson(this.ledgerPath, this._ledger);
       this._pending = this._pending.filter((p) => (p.dispatch_key || p.incident_id) !== ledgerKey);
       this._writeJson(this.pendingPath, this._pending);
+      this._recordIncidentRecipientMapping(id, {
+        severity: sev,
+        tier: routing.tier,
+        recipient: targetOverride,
+        recipientChatId: record.recipient_chat_id,
+        dispatchKey: ledgerKey,
+        dispatchStatus: record.dispatch_status,
+        isEscalation: isEsc,
+        previousSeverity: incident.previous_severity || null,
+        messageId: result.message_id,
+      });
       this._appendLog(record);
-      this.logger.info(`[WHATSAPP] Emergency alert ${record.dispatch_status} for ${id} (msg_id=${result.message_id})`);
+      this.logger.info(`[WHATSAPP] Emergency alert ${record.dispatch_status} for ${id} (${sev} -> ${routing.targetDisplay}, msg_id=${result.message_id})`);
       return record;
     } catch (err) {
       const permanent = err.code === 'UNREGISTERED_RECIPIENT' || err.code === 'MISSING_EVIDENCE_IMAGE';
-      this._retainPending(incident, attachment, messageText, targetOverride, err.message, permanent ? 'FAILED' : 'QUEUED');
+      const nextStatus = permanent ? 'FAILED' : 'QUEUED';
+      this._retainPending(incident, attachment, messageText, targetOverride, err.message, nextStatus);
+      this._recordIncidentRecipientMapping(id, {
+        severity: sev,
+        tier: routing.tier,
+        recipient: targetOverride,
+        recipientChatId: recipient.chatId,
+        dispatchKey: ledgerKey,
+        dispatchStatus: nextStatus,
+        isEscalation: isEsc,
+        previousSeverity: incident.previous_severity || null,
+        error: err.message,
+      });
       this._appendLog({
         status: 'failed',
-        dispatch_status: permanent ? 'FAILED' : 'QUEUED',
+        dispatch_status: nextStatus,
         incident_id: id,
+        dispatch_key: ledgerKey,
+        severity: sev,
+        routing_tier: routing.tier,
+        recipient: targetOverride,
         code: err.code || 'DISPATCH_ERROR',
         error: err.message,
       });
