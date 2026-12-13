@@ -64,6 +64,8 @@ def test_alert_bridge_disconnect_retention_and_node_ipc_retry(tmp_path: Path) ->
             "camera_id": "CAM-01",
             "camera_location": "Bridge Integration",
             "confidence": 0.94,
+            "severity": "HIGH",
+            "severity_level": 3,
             "snapshot_path": str(snap),
             "timestamp": "2026-12-10 17:30:00",
         }

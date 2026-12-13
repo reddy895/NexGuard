@@ -78,6 +78,8 @@ def test_fastapi_routes_auth_and_dispatch_recording(tmp_path: Path) -> None:
             "camera_id": "CAM-01",
             "camera_location": "Main Road",
             "confidence": 0.94,
+            "severity": "HIGH",
+            "severity_level": 3,
             "snapshot_path": str(tmp_path / "missing.jpg"),
             "timestamp": "2026-12-10 17:30:00",
         },
