@@ -49,7 +49,12 @@ class IncidentStore:
         tmp.write_text(record.model_dump_json(indent=2), encoding="utf-8")
         tmp.replace(target)
 
-    def create_or_dedup(self, payload: IncidentCreate, now: float | None = None) -> tuple[IncidentRecord, bool]:
+    def create_or_dedup(
+        self,
+        payload: IncidentCreate,
+        now: float | None = None,
+        initial_recipient: str | None = None,
+    ) -> tuple[IncidentRecord, bool]:
         """Persist a new incident or return existing matching record if inside cooldown."""
         ts = time.monotonic() if now is None else now
         req_tracks = set(payload.involved_track_ids)
@@ -75,6 +80,7 @@ class IncidentStore:
                 incident_id=inc_id,
                 created_at=datetime.now(timezone.utc).isoformat(),
                 dispatch_status="pending",
+                routed_recipient=initial_recipient,
                 dispatch_attempts=[],
             )
             self._write_record(record)
@@ -91,30 +97,47 @@ class IncidentStore:
         ack: int | None = None,
         severity: str | None = None,
         is_escalation: bool = False,
+        target_recipient: str | None = None,
     ) -> IncidentRecord | None:
         with self._lock:
             record = self.get(incident_id)
             if record is None:
                 return None
             eff_sev = severity or record.severity
+            eff_recipient = target_recipient if target_recipient is not None else record.routed_recipient
+            now_iso = datetime.now(timezone.utc).isoformat()
             attempt = DispatchAttempt(
-                attempted_at=datetime.now(timezone.utc).isoformat(),
+                attempted_at=now_iso,
                 status=status,  # type: ignore[arg-type]
                 detail=detail,
                 message_id=message_id,
                 ack=ack,
                 severity=eff_sev,
+                target_recipient=eff_recipient,
                 is_escalation=is_escalation,
             )
             attempts = list(record.dispatch_attempts) + [attempt]
             disp_sevs = list(record.dispatched_severities)
             if status in {"sent", "simulated", "duplicate"} and eff_sev not in disp_sevs:
                 disp_sevs.append(eff_sev)
+            rec_history = list(record.recipient_history)
+            rec_history.append(
+                {
+                    "severity": eff_sev,
+                    "recipient": eff_recipient,
+                    "status": status,
+                    "is_escalation": is_escalation,
+                    "message_id": message_id,
+                    "attempted_at": now_iso,
+                }
+            )
             updated = record.model_copy(
                 update={
                     "dispatch_status": status if not is_escalation else (record.dispatch_status if status == "failed" else status),
+                    "routed_recipient": eff_recipient if status != "review_required" else None,
                     "dispatch_attempts": attempts,
                     "dispatched_severities": disp_sevs,
+                    "recipient_history": rec_history,
                 }
             )
             self._write_record(updated)
@@ -132,6 +155,7 @@ class IncidentStore:
         damage_confidence: float,
         recommended_action: str,
         snapshot_path: str | None = None,
+        target_recipient: str | None = None,
     ) -> IncidentRecord | None:
         with self._lock:
             record = self.get(incident_id)
@@ -147,6 +171,7 @@ class IncidentStore:
                     "damage_assessment": damage_assessment,
                     "damage_confidence": damage_confidence,
                     "recommended_action": recommended_action,
+                    "target_recipient": target_recipient,
                     "snapshot_path": snapshot_path or record.snapshot_path,
                     "escalated_at": datetime.now(timezone.utc).isoformat(),
                 }
@@ -159,6 +184,7 @@ class IncidentStore:
                     "damage_assessment": damage_assessment,
                     "damage_confidence": damage_confidence,
                     "recommended_action": recommended_action,
+                    "routed_recipient": target_recipient or record.routed_recipient,
                     "snapshot_path": snapshot_path or record.snapshot_path,
                     "escalation_history": esc_list,
                 }

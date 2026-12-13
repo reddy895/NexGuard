@@ -37,6 +37,20 @@ def create_and_dispatch_incident(payload: IncidentCreate, request: Request) -> I
     record, created = store.create_or_dedup(payload)
     if not created:
         return record
+    settings = getattr(request.app.state, "settings", None)
+    norm_sev = str(record.severity or "UNKNOWN").strip().upper()
+    if norm_sev not in {"LOW", "MODERATE", "HIGH", "CRITICAL"}:
+        updated = store.record_dispatch_attempt(
+            record.incident_id,
+            status="review_required",
+            detail=f"Severity {norm_sev} recorded for manual review without emergency dispatch.",
+            severity=record.severity,
+            target_recipient=None,
+        )
+        return updated or record
+    target = settings.target_for_severity(record.severity) if settings is not None else None
+    if target and record.routed_recipient != target:
+        record = record.model_copy(update={"routed_recipient": target})
     outcome = wa_client.dispatch_incident(record)
     updated = store.record_dispatch_attempt(
         record.incident_id,
@@ -44,5 +58,7 @@ def create_and_dispatch_incident(payload: IncidentCreate, request: Request) -> I
         detail=outcome.detail,
         message_id=outcome.message_id,
         ack=outcome.ack,
+        severity=record.severity,
+        target_recipient=getattr(outcome, "target_recipient", None) or target,
     )
     return updated or record

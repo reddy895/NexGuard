@@ -17,10 +17,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class DispatchOutcome:
-    status: str  # sent | simulated | duplicate | failed
+    status: str  # sent | simulated | duplicate | failed | review_required
     detail: str = ""
     message_id: str | None = None
     ack: int | None = None
+    target_recipient: str | None = None
 
 
 class WhatsAppIpcClient:
@@ -57,8 +58,18 @@ class WhatsAppIpcClient:
         is_escalation: bool = False,
         previous_severity: str | None = None,
         dispatch_key: str | None = None,
+        target: str | None = None,
     ) -> DispatchOutcome:
         """Send an incident + snapshot image to Node.js WhatsApp dispatcher with retries."""
+        norm_sev = str(record.severity or "UNKNOWN").strip().upper()
+        if norm_sev not in {"LOW", "MODERATE", "HIGH", "CRITICAL"}:
+            return DispatchOutcome(
+                status="review_required",
+                detail=f"Severity {norm_sev} recorded for manual review without emergency dispatch.",
+                target_recipient=None,
+            )
+
+        resolved_target = target or record.routed_recipient
         url = f"{self.base_url}/dispatch"
         headers = {"X-API-Key": self.api_key}
         track_str = ", ".join(f"{tid:02d}" for tid in record.involved_track_ids) if record.involved_track_ids else "N/A"
@@ -79,6 +90,8 @@ class WhatsAppIpcClient:
             "is_demo_scenario": "true" if record.is_demo_scenario else "false",
             "footage_type": record.footage_type,
         }
+        if resolved_target:
+            form_data["target"] = resolved_target
         if record.scenario_id:
             form_data["scenario_id"] = record.scenario_id
         if record.human_reviewed_label:
@@ -119,7 +132,7 @@ class WhatsAppIpcClient:
                 if resp.status_code == 200:
                     payload = resp.json()
                     status = str(payload.get("status", "sent"))
-                    if status not in {"sent", "simulated", "duplicate"}:
+                    if status not in {"sent", "simulated", "duplicate", "review_required"}:
                         status = "sent"
                     ack = payload.get("ack")
                     delivery_confirmed = bool(payload.get("delivery_confirmed", ack is not None and int(ack) >= 1))
@@ -136,6 +149,7 @@ class WhatsAppIpcClient:
                         detail=detail,
                         message_id=payload.get("message_id"),
                         ack=ack,
+                        target_recipient=payload.get("recipient") or resolved_target,
                     )
 
                 try:

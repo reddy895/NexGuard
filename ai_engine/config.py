@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -48,6 +49,12 @@ def format_international_phone(raw: str) -> str:
     if digits and digits.isdigit():
         return f"+{digits}"
     return digits
+
+
+def is_valid_whatsapp_target(raw: str) -> bool:
+    """Return True if raw normalizes to an 8-15 digit phone number without placeholders."""
+    normalized = normalize_whatsapp_target(raw)
+    return bool(normalized and "x" not in normalized.lower() and re.fullmatch(r"\d{8,15}", normalized))
 def _parse_int_tuple(value: str | tuple[int, ...], default: tuple[int, ...]) -> tuple[int, ...]:
     if isinstance(value, tuple):
         return value
@@ -155,6 +162,9 @@ class Settings:
     whatsapp_ipc_url: str = "http://127.0.0.1:8001"
     whatsapp_api_key: str = "change-me-local-ipc-key"
     whatsapp_target: str = "919591152862"
+    whatsapp_low_target: str = "919380844493"
+    whatsapp_moderate_target: str = "919448186093"
+    whatsapp_high_target: str = "919591152862"
     whatsapp_production_dispatch: bool = False
     test_mode: bool = False
     dispatch_timeout_seconds: float = 10.0
@@ -163,6 +173,17 @@ class Settings:
 
     def resolved_device(self) -> str:
         return resolve_device(self.device)
+
+    def target_for_severity(self, severity: str | None) -> str | None:
+        """Resolve configured WhatsApp target digits for confirmed severity, or None for UNKNOWN."""
+        norm = str(severity or "UNKNOWN").strip().upper()
+        if norm == "LOW":
+            return normalize_whatsapp_target(self.whatsapp_low_target)
+        if norm == "MODERATE":
+            return normalize_whatsapp_target(self.whatsapp_moderate_target)
+        if norm in {"HIGH", "CRITICAL"}:
+            return normalize_whatsapp_target(self.whatsapp_high_target)
+        return None
 
     def validate(self) -> list[str]:
         """Return a list of configuration validation errors (empty if valid)."""
@@ -199,6 +220,16 @@ class Settings:
             errors.append("DISPATCH_TIMEOUT_SECONDS must be > 0")
         if self.dispatch_retries < 0:
             errors.append("DISPATCH_RETRIES must be >= 0")
+        if not self.test_mode:
+            for env_key, val in (
+                ("WHATSAPP_LOW_TARGET", self.whatsapp_low_target),
+                ("WHATSAPP_MODERATE_TARGET", self.whatsapp_moderate_target),
+                ("WHATSAPP_HIGH_TARGET", self.whatsapp_high_target),
+            ):
+                if not is_valid_whatsapp_target(val):
+                    errors.append(f"{env_key} must be a valid 8-15 digit number without placeholders (got {val!r})")
+            if self.whatsapp_production_dispatch and not is_valid_whatsapp_target(self.whatsapp_target):
+                errors.append(f"WHATSAPP_TARGET must be a valid 8-15 digit number without placeholders (got {self.whatsapp_target!r})")
         return errors
 
     def require_valid(self) -> None:
@@ -275,6 +306,15 @@ def load_settings(env_path: str | Path | None = None, base_dir: Path | None = No
         whatsapp_api_key=get_val("WHATSAPP_API_KEY", "NEXGUARD_API_KEY", default="change-me-local-ipc-key"),
         whatsapp_target=normalize_whatsapp_target(
             get_val("WHATSAPP_TARGET", "WHATSAPP_TARGET_NUMBER", default="9591152862")
+        ),
+        whatsapp_low_target=normalize_whatsapp_target(
+            merged["WHATSAPP_LOW_TARGET"] if "WHATSAPP_LOW_TARGET" in merged else "919380844493"
+        ),
+        whatsapp_moderate_target=normalize_whatsapp_target(
+            merged["WHATSAPP_MODERATE_TARGET"] if "WHATSAPP_MODERATE_TARGET" in merged else "919448186093"
+        ),
+        whatsapp_high_target=normalize_whatsapp_target(
+            merged["WHATSAPP_HIGH_TARGET"] if "WHATSAPP_HIGH_TARGET" in merged else "919591152862"
         ),
         whatsapp_production_dispatch=_parse_bool(merged.get("WHATSAPP_PRODUCTION_DISPATCH"), False),
         test_mode=_parse_bool(merged.get("NEXGUARD_TEST_MODE"), False),

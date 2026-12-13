@@ -136,11 +136,24 @@ class AlertBridge:
         rec = self.store.get(incident_id)
         return rec.dispatch_status if rec is not None else None
 
+    def routing_for_severity(self, severity: str | None) -> str | None:
+        return self.settings.target_for_severity(severity)
+
     def submit_incident(self, payload: dict[str, Any]) -> IncidentRecord:
         """Persist incident immediately and queue priority async dispatch to WhatsApp IPC."""
         inc_in = IncidentCreate(**payload)
-        record, created = self.store.create_or_dedup(inc_in)
+        routed_target = self.routing_for_severity(inc_in.severity)
+        record, created = self.store.create_or_dedup(inc_in, initial_recipient=routed_target)
         if created:
+            if routed_target is None:
+                recorded = self.store.record_dispatch_attempt(
+                    record.incident_id,
+                    status="review_required",
+                    detail=f"Severity {record.severity} recorded for manual review without WhatsApp alert.",
+                    severity=record.severity,
+                    target_recipient=None,
+                )
+                return recorded or record
             item = _QueuedDispatch(
                 priority=severity_priority(record.severity),
                 seq=next(self._seq_counter),
@@ -157,6 +170,9 @@ class AlertBridge:
         """Persist severity escalation and queue exactly one high-priority escalation message per tier."""
         previous_severity = str(payload.get("previous_severity") or "MODERATE").upper()
         target_severity = str(payload.get("severity") or "CRITICAL").upper()
+        new_target = self.routing_for_severity(target_severity)
+        if new_target is None:
+            return self.store.get(incident_id)
         dispatch_key = f"{incident_id}:ESCALATION:{target_severity}"
 
         rec = self.store.get(incident_id)
@@ -182,6 +198,7 @@ class AlertBridge:
             damage_confidence=float(payload.get("damage_confidence", rec.damage_confidence)),
             recommended_action=str(payload.get("recommended_action", rec.recommended_action)),
             snapshot_path=str(payload.get("snapshot_path")) if payload.get("snapshot_path") else None,
+            target_recipient=new_target,
         )
         # If initial alert hasn't left yet, upgrading stored severity avoids sending two alerts at once.
         if not initial_already_sent:
@@ -253,6 +270,7 @@ class AlertBridge:
                 # Skip superseded or already-dispatched intermediate escalations
                 self._pending_escalations.pop(item.dispatch_key or "", None)
                 return
+            resolved_target = self.routing_for_severity(item.target_severity or record.severity)
             outcome = self.client.dispatch_incident(
                 record,
                 is_escalation=True,
@@ -267,9 +285,10 @@ class AlertBridge:
                 ack=outcome.ack,
                 severity=item.target_severity,
                 is_escalation=True,
+                target_recipient=getattr(outcome, "target_recipient", None) or resolved_target,
             )
             key = item.dispatch_key or item.incident_id
-            if outcome.status in {"sent", "simulated", "duplicate"}:
+            if outcome.status in {"sent", "simulated", "duplicate", "review_required"}:
                 self._pending_escalations.pop(key, None)
                 self._retry_backoff.pop(key, None)
             else:
@@ -278,10 +297,11 @@ class AlertBridge:
                 delay = min(30.0, float(self.settings.retry_interval_seconds) * (2 ** min(prev_attempts, 3)))
                 self._retry_backoff[key] = (attempts, time.monotonic() + delay)
             logger.info(
-                "Escalation dispatch for %s (%s -> %s) -> status=%s (%s)",
+                "Escalation dispatch for %s (%s -> %s, target=%s) -> status=%s (%s)",
                 item.incident_id,
                 item.previous_severity,
                 item.target_severity,
+                getattr(outcome, "target_recipient", None) or resolved_target,
                 outcome.status,
                 outcome.detail,
             )
@@ -290,9 +310,22 @@ class AlertBridge:
 
     def _dispatch_id(self, incident_id: str) -> None:
         record = self.store.get(incident_id)
-        if record is None or record.dispatch_status in {"sent", "simulated", "duplicate"}:
+        if record is None or record.dispatch_status in {"sent", "simulated", "duplicate", "review_required"}:
             self._retry_backoff.pop(incident_id, None)
             return
+        resolved_target = self.routing_for_severity(record.severity)
+        if resolved_target is None:
+            self.store.record_dispatch_attempt(
+                incident_id,
+                status="review_required",
+                detail=f"Severity {record.severity} recorded for manual review without WhatsApp alert.",
+                severity=record.severity,
+                target_recipient=None,
+            )
+            self._retry_backoff.pop(incident_id, None)
+            return
+        if record.routed_recipient != resolved_target:
+            record = record.model_copy(update={"routed_recipient": resolved_target})
         with self._lock:
             self._in_flight_incidents.add(incident_id)
         try:
@@ -307,8 +340,9 @@ class AlertBridge:
             message_id=outcome.message_id,
             ack=outcome.ack,
             severity=record.severity,
+            target_recipient=getattr(outcome, "target_recipient", None) or resolved_target,
         )
-        if outcome.status in {"sent", "simulated", "duplicate"}:
+        if outcome.status in {"sent", "simulated", "duplicate", "review_required"}:
             self._retry_backoff.pop(incident_id, None)
         else:
             prev_attempts, _ = self._retry_backoff.get(incident_id, (0, 0.0))
@@ -317,8 +351,10 @@ class AlertBridge:
             self._retry_backoff[incident_id] = (attempts, time.monotonic() + delay)
 
         logger.info(
-            "Dispatch attempt for %s -> status=%s (%s)",
+            "Dispatch attempt for %s (severity=%s, target=%s) -> status=%s (%s)",
             incident_id,
+            record.severity,
+            getattr(outcome, "target_recipient", None) or resolved_target,
             outcome.status,
             outcome.detail,
         )

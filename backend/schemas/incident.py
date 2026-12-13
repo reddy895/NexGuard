@@ -33,23 +33,29 @@ class IncidentCreate(BaseModel):
     timestamp: str
 
 
+DispatchStatus = Literal["pending", "sent", "simulated", "failed", "duplicate", "review_required"]
+
+
 class DispatchAttempt(BaseModel):
     attempted_at: str
-    status: Literal["pending", "sent", "simulated", "failed", "duplicate"]
+    status: DispatchStatus
     detail: str = ""
     message_id: str | None = None
     ack: int | None = None
     severity: str | None = None
+    target_recipient: str | None = None
     is_escalation: bool = False
 
 
 class IncidentRecord(IncidentCreate):
     incident_id: str
     created_at: str
-    dispatch_status: Literal["pending", "sent", "simulated", "failed", "duplicate"] = "pending"
+    dispatch_status: DispatchStatus = "pending"
+    routed_recipient: str | None = None
     dispatch_attempts: list[DispatchAttempt] = Field(default_factory=list)
     dispatched_severities: list[str] = Field(default_factory=list)
     escalation_history: list[dict[str, Any]] = Field(default_factory=list)
+    recipient_history: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class HealthStatus(BaseModel):
