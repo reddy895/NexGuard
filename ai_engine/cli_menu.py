@@ -19,11 +19,11 @@ MENU_BANNER = """========================================
         NEXGUARD JUDGE DEMO
 ========================================
 
-[1] LOW SEVERITY ACCIDENT
-[2] MODERATE SEVERITY ACCIDENT
-[3] HIGH SEVERITY ACCIDENT
+[1] LOW — Minor Collision
+[2] MODERATE — Significant Vehicle Collision
+[3] HIGH — Severe Accident with Apparent Injuries
 [4] LIVE CCTV
-[5] UPLOAD CUSTOM VIDEO
+[5] UPLOAD VIDEO
 [6] EXIT
 """
 

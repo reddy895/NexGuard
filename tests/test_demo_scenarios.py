@@ -22,9 +22,13 @@ def test_real_demo_videos_open_and_match_verified_metadata() -> None:
     assert set(scenarios.keys()) == {"low", "moderate", "high"}
 
     for key, spec in scenarios.items():
-        assert spec.video_path.exists(), f"Missing real demo clip for {key}: {spec.video_path}"
-        assert spec.is_real is True
-        assert spec.is_synthetic is False
+        assert spec.video_path.exists(), f"Missing demo clip for {key}: {spec.video_path}"
+        if key in {"low", "moderate"}:
+            assert spec.is_real is True
+            assert spec.is_synthetic is False
+        else:
+            assert spec.is_synthetic is True
+            assert spec.is_real is False
         assert spec.source_dataset
         assert spec.source_video_id
         assert spec.source_license

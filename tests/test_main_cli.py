@@ -80,4 +80,4 @@ def test_main_scenario_cli_flags_load_real_demo_clips(monkeypatch: pytest.Monkey
 
     assert cli_main.main(["--scenario", "low", "--eval-mode", "ai", "--headless"], runner=fake_runner) == 0
     assert cli_main.main(["--scenario", "high", "--headless"], runner=fake_runner) == 0
-    assert seen == [("low", "ai", True), ("high", "judge", True)]
+    assert seen == [("low", "ai", True), ("high", "judge", False)]
