@@ -1,6 +1,6 @@
 {
-  "version": "2.1",
-  "note": "Reclassified demonstration suite: LOW and MODERATE are verified real Wikimedia CCTV clips; HIGH is fictional synthetic demonstration footage depicting people falling and non-graphic roadside injuries. Ground truth is strictly separated from NexGuard AI predictions.",
+  "version": "2.2",
+  "note": "Real-footage demonstration suite: all three scenarios (LOW, MODERATE, HIGH) use verified real road accident surveillance recordings from Wikimedia Commons under Public domain dedication. Ground truth is strictly separated from NexGuard AI predictions.",
   "scenarios": {
     "low": {
       "scenario_id": "CCTV-LOW-01",
@@ -53,28 +53,30 @@
       "description": "Real roadside CCTV (Yinchuan, reclassified to MODERATE): significant collision/rollover with visible vehicle damage and substantial post-impact movement."
     },
     "high": {
-      "scenario_id": "SYNTH-HIGH-03",
+      "scenario_id": "CCTV-HIGH-03",
       "key": "high",
       "title": "HIGH — Severe Accident with Apparent Injuries",
       "video_path": "high_accident.mp4",
-      "source_dataset": "NexGuard Fictional Synthetic CCTV Compositor",
-      "source_video_id": "synthetic_high_intersection_collision_2026",
-      "source_license": "Project Synthetic Asset (Fictional Demo Only)",
-      "event_start_timestamp": 4.2,
-      "event_end_timestamp": 9.5,
-      "accident_category": "severe_multi_vehicle_motorcycle_injury_collision",
+      "source_dataset": "Wikimedia Commons Open Traffic Surveillance",
+      "source_video_id": "File:Speeding_electric_motorcycle_crashes_into_silver-gray_van.webm",
+      "source_url": "https://commons.wikimedia.org/wiki/File:Speeding_electric_motorcycle_crashes_into_silver-gray_van.webm",
+      "source_license": "Public domain",
+      "source_trim_window_sec": [0.0, 37.77],
+      "event_start_timestamp": 2.0,
+      "event_end_timestamp": 5.5,
+      "accident_category": "motorcycle_van_collision_rider_down",
       "human_reviewed_severity": "HIGH",
       "expected_severity_level": 3,
       "involved_vehicle_ids": [],
       "annotation_confidence": "HIGH",
-      "footage_type": "SYNTHETIC",
+      "footage_type": "REAL",
       "resolution": [1280, 720],
-      "fps": 25.0,
-      "frame_count": 450,
-      "duration_sec": 18.0,
-      "sha256": "c91d3e4128b82deb112d5782ff821ff232f7e171a9b38ee8999d2aba34d669b4",
-      "expected_collision_event": "Severe intersection crash between SUV, sedan, and motorcycle where rider and crosswalk pedestrian visibly fall onto the roadside shoulder (non-graphic) while traffic stops and bystanders assist.",
-      "description": "Fictional synthetic roadside CCTV demonstration: severe multi-vehicle and motorcycle collision with people falling and non-graphic apparent roadside injuries."
+      "fps": 30.0,
+      "frame_count": 1133,
+      "duration_sec": 37.77,
+      "sha256": "0b1b6b8f306ce47bfc6389a683f86ee181df5186b5a8f7b54dab74219f697bfe",
+      "expected_collision_event": "Speeding electric motorcycle collides with a silver minivan at a multi-lane intersection; rider falls onto the roadway beside the vehicle while the driver and bystanders step out to assist as surrounding traffic maneuvers past.",
+      "description": "Real road surveillance/dashcam recording (Wikimedia Commons PD-CCTV): genuine moving traffic, motorcycle-to-van collision, rider thrown to pavement, and bystander/driver response."
     }
   }
 }
