@@ -453,4 +453,61 @@ test('EmergencyDispatcher routes HIGH severity to WHATSAPP_HIGH_TARGET even if p
   }
 });
 
+test('EmergencyDispatcher refuses to guess or broadcast on missing/invalid severity and never notifies two recipients', async () => {
+  const { base, config } = makeTempSeverityConfig();
+  const sentCalls = [];
+  const dispatcher = new EmergencyDispatcher({
+    config,
+    sessionManager: { state: 'READY', ready: true, authenticated: true },
+    transport: {
+      async sendAlert(args) {
+        sentCalls.push(args.digits);
+        return {
+          provider: 'mock-authorized-test',
+          recipient_chat_id: args.chatId,
+          message_id: `single-${sentCalls.length}`,
+          ack: 1,
+          delivery_confirmed: true,
+          dispatch_status: 'DELIVERED',
+        };
+      },
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+
+  try {
+    const badInputs = ['', '   ', 'BOGUS_LEVEL', 'UNKNOWN'];
+    for (let idx = 0; idx < badInputs.length; idx += 1) {
+      const badSev = badInputs[idx];
+      const r = await dispatcher.dispatch({
+        incident_id: `NG-BAD-${idx}`,
+        severity: badSev,
+        confidence: 0.90,
+        camera_id: 'CAM-01',
+        timestamp: '2026-12-15 20:17:00',
+      });
+      assert.equal(r.status, 'review_required');
+      assert.equal(r.recipient, null);
+    }
+    assert.equal(sentCalls.length, 0);
+
+    // Valid MODERATE dispatches strictly once to MODERATE recipient
+    const ok = await dispatcher.dispatch(
+      {
+        incident_id: 'NG-ONE-RECIP',
+        severity: 'MODERATE',
+        confidence: 0.85,
+        camera_id: 'CAM-01',
+        timestamp: '2026-12-15 20:17:10',
+      },
+      { imageBuffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }
+    );
+    assert.equal(ok.status, 'sent');
+    assert.equal(ok.recipient, '919448186093');
+    assert.deepEqual(sentCalls, ['919448186093']);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 

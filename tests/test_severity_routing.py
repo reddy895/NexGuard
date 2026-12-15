@@ -473,7 +473,7 @@ def test_escalation_race_routes_high_to_high_target_and_live_session_ignores_old
                 target_recipient=resolved,
             )
 
-    bridge = AlertBridge(settings=settings, client=_RaceClient())
+    bridge = AlertBridge(settings=settings, client=_RaceClient(), severity_settle_seconds=0.0)
     bridge.start()
     try:
         live_rec = bridge.submit_incident(
@@ -523,6 +523,200 @@ def test_escalation_race_routes_high_to_high_target_and_live_session_ignores_old
     assert stale_after is not None
     assert stale_after.dispatch_status == "failed"
     assert len(stale_after.dispatch_attempts) == 1
+
+
+def test_demo_menu_scenario_isolation_and_single_recipient_per_incident(tmp_path: Path) -> None:
+    """Covers TEST 1-3 (per-tier routing), TEST 4 (controlled escalation), TEST 5 (sequential isolation), TEST 6 (multi-incident)."""
+    from ai_engine.cli_menu import prompt_input_source
+    from ai_engine.demo_scenarios import DEFAULT_METADATA_PATH, load_demo_metadata
+    from backend.services.whatsapp_client import DispatchOutcome
+
+    snap = tmp_path / "snapshots/demo.jpg"
+    snap.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(snap), np.full((64, 64, 3), 140, dtype=np.uint8))
+
+    settings = Settings(
+        camera_id="CAM-01",
+        camera_location="Test Bay",
+        storage_dir=tmp_path / "storage",
+        incidents_dir=tmp_path / "storage/incidents",
+        snapshots_dir=tmp_path / "snapshots",
+        logs_dir=tmp_path / "logs",
+        whatsapp_low_target="919380844493",
+        whatsapp_moderate_target="919448186093",
+        whatsapp_high_target="919591152862",
+        test_mode=False,
+    )
+
+    dispatches: list[tuple[str, str, str | None, bool]] = []
+
+    class _MockClient(WhatsAppIpcClient):
+        def check_health(self):
+            return {"status": "ok", "whatsapp_state": "READY", "ready": True}
+
+        def dispatch_incident(self, record: IncidentRecord, **kwargs) -> DispatchOutcome:
+            dispatches.append((record.incident_id, record.severity, record.routed_recipient, bool(kwargs.get("is_escalation", False))))
+            return DispatchOutcome(
+                status="sent",
+                detail="mocked",
+                message_id=f"mock-{len(dispatches)}",
+                ack=1,
+                target_recipient=record.routed_recipient,
+            )
+
+    # TEST 5: Sequential menu selection keeps video files and expected labels isolated
+    meta = load_demo_metadata(DEFAULT_METADATA_PATH)
+    expected_menu = [
+        ("1", "low", "LOW", "low_accident.mp4", "919380844493"),
+        ("2", "moderate", "MODERATE", "moderate_accident.mp4", "919448186093"),
+        ("3", "high", "HIGH", "high_multi_vehicle_accident.mp4", "919591152862"),
+    ]
+    assert len({meta[k].video_path.resolve() for _, k, _, _, _ in expected_menu}) == 3
+
+    bridge = AlertBridge(settings=settings, client=_MockClient(), severity_settle_seconds=0.0)
+    for idx, (choice, key, exp_sev, exp_video, exp_target) in enumerate(expected_menu, start=1):
+        answers = iter([choice])
+        selected = prompt_input_source(input_fn=lambda _: next(answers), print_fn=lambda _: None)
+        assert selected.scenario_spec is not None
+        assert selected.scenario_spec.key == key
+        assert selected.scenario_spec.human_reviewed_severity == exp_sev
+        assert selected.scenario_spec.video_path.name == exp_video
+
+        rec = bridge.submit_incident(
+            {
+                "camera_id": "CAM-01",
+                "camera_location": "Test Bay",
+                "confidence": 0.85,
+                "involved_track_ids": [1, 2],  # identical tracks across clips must remain isolated
+                "severity": exp_sev,
+                "severity_level": idx,
+                "scenario_id": selected.scenario_spec.scenario_id,
+                "is_demo_scenario": True,
+                "snapshot_path": str(snap),
+                "timestamp": f"2026-12-15 20:15:0{idx}",
+            }
+        )
+        bridge.process_once(retry_pending=False)
+        assert dispatches[-1] == (rec.incident_id, exp_sev, exp_target, False)
+        bridge.reset_session_dedup()
+
+    # TEST 6: 3 separate incidents -> 3 exact single-recipient dispatches
+    assert len(dispatches) == 3
+    assert [d[0] for d in dispatches] == ["NG-00001", "NG-00002", "NG-00003"]
+    assert [d[2] for d in dispatches] == ["919380844493", "919448186093", "919591152862"]
+
+    # TEST 4: Controlled escalation MODERATE (NG-00002) -> HIGH preserves ID NG-00002 & notifies HIGH once
+    bridge.submit_escalation(
+        "NG-00002",
+        {
+            "previous_severity": "MODERATE",
+            "severity": "HIGH",
+            "severity_level": 3,
+            "severity_confidence": 0.90,
+            "damage_assessment": "Major visible damage",
+            "damage_confidence": 0.85,
+            "recommended_action": "Dispatch rescue.",
+            "snapshot_path": str(snap),
+        },
+    )
+    bridge.process_once(retry_pending=False)
+    assert len(dispatches) == 4
+    assert dispatches[3] == ("NG-00002", "HIGH", "919591152862", True)
+
+
+def test_rapid_moderate_to_high_settles_to_single_recipient_without_dual_dispatch(tmp_path: Path) -> None:
+    """Covers TEST 7: one incident settling MODERATE->HIGH before dispatch notifies ONLY HIGH recipient (never both)."""
+    from backend.services.whatsapp_client import DispatchOutcome
+
+    snap_init = tmp_path / "snapshots/init.jpg"
+    snap_high = tmp_path / "snapshots/high.jpg"
+    snap_init.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(snap_init), np.full((64, 64, 3), 120, dtype=np.uint8))
+    cv2.imwrite(str(snap_high), np.full((64, 64, 3), 200, dtype=np.uint8))
+
+    settings = Settings(
+        camera_id="CAM-01",
+        camera_location="Test Junction",
+        storage_dir=tmp_path / "storage",
+        incidents_dir=tmp_path / "storage/incidents",
+        snapshots_dir=tmp_path / "snapshots",
+        logs_dir=tmp_path / "logs",
+        whatsapp_low_target="919380844493",
+        whatsapp_moderate_target="919448186093",
+        whatsapp_high_target="919591152862",
+        test_mode=False,
+    )
+
+    sent_calls: list[tuple[str, str, str | None, str]] = []
+
+    class _CountingClient(WhatsAppIpcClient):
+        def check_health(self):
+            return {"status": "ok", "whatsapp_state": "READY", "ready": True}
+
+        def dispatch_incident(self, record: IncidentRecord, **kwargs) -> DispatchOutcome:
+            sent_calls.append((record.incident_id, record.severity, record.routed_recipient, record.snapshot_path))
+            return DispatchOutcome(
+                status="sent",
+                detail="mocked",
+                message_id=f"settle-{len(sent_calls)}",
+                ack=1,
+                target_recipient=record.routed_recipient,
+            )
+
+    bridge = AlertBridge(settings=settings, client=_CountingClient(), severity_settle_seconds=0.35)
+    bridge.start()
+    try:
+        rec = bridge.submit_incident(
+            {
+                "camera_id": "CAM-01",
+                "camera_location": "Test Junction",
+                "confidence": 0.72,
+                "involved_track_ids": [1, 3],
+                "severity": "MODERATE",
+                "severity_level": 2,
+                "snapshot_path": str(snap_init),
+                "timestamp": "2026-12-15 20:16:00",
+            }
+        )
+        time.sleep(0.05)
+        # Rapid post-confirmation severity update within settle window
+        bridge.submit_escalation(
+            rec.incident_id,
+            {
+                "previous_severity": "MODERATE",
+                "severity": "HIGH",
+                "severity_level": 3,
+                "severity_confidence": 0.82,
+                "damage_assessment": "UNKNOWN",
+                "damage_confidence": 0.0,
+                "recommended_action": "Dispatch emergency response.",
+                "snapshot_path": str(snap_high),
+            },
+        )
+        time.sleep(0.6)
+        bridge.drain(timeout=2.0)
+
+        # Invalid/missing severity must NEVER broadcast or pick a fallback target
+        bad_rec = bridge.submit_incident(
+            {
+                "camera_id": "CAM-01",
+                "camera_location": "Test Junction",
+                "confidence": 0.65,
+                "involved_track_ids": [8],
+                "severity": "INVALID_TIER",
+                "severity_level": 0,
+                "snapshot_path": str(snap_init),
+                "timestamp": "2026-12-15 20:16:05",
+            }
+        )
+        assert bad_rec.dispatch_status == "review_required"
+        assert bad_rec.routed_recipient is None
+    finally:
+        bridge.stop()
+
+    assert len(sent_calls) == 1
+    assert sent_calls[0] == ("NG-00001", "HIGH", "919591152862", str(snap_high))
+
 
 
 

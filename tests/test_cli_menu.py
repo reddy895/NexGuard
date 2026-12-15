@@ -47,6 +47,25 @@ def test_menu_options_1_2_3_load_builtin_scenarios_without_path_prompt(tmp_path:
         assert sel.evaluation_mode == EvaluationMode.JUDGE_SCENARIO
 
 
+def test_real_menu_options_point_to_expected_demo_videos() -> None:
+    assert "LOW — Minor Collision" in MENU_BANNER
+    assert "MODERATE — Road Collision" in MENU_BANNER
+    assert "HIGH — Multi-Vehicle Road Accident" in MENU_BANNER
+
+    expected = {
+        "1": ("low", "low_accident.mp4"),
+        "2": ("moderate", "moderate_accident.mp4"),
+        "3": ("high", "high_multi_vehicle_accident.mp4"),
+    }
+    for choice, (exp_key, exp_filename) in expected.items():
+        answers = iter([choice])
+        sel = prompt_input_source(input_fn=lambda _: next(answers), print_fn=lambda _: None)
+        assert sel.scenario_spec is not None
+        assert sel.scenario_spec.key == exp_key
+        assert sel.scenario_spec.video_path.name == exp_filename
+        assert sel.scenario_spec.video_path.exists()
+
+
 def test_menu_option_4_live_webcam_and_rtsp() -> None:
     answers = iter(["4", ""])
     sel = prompt_input_source(default_camera_source="0", input_fn=lambda _: next(answers), print_fn=lambda _: None)
