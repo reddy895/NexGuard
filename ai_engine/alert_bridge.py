@@ -40,6 +40,7 @@ class AlertBridge:
         store: IncidentStore | None = None,
         client: WhatsAppIpcClient | None = None,
         max_retry_attempts: int = 8,
+        live_session_only: bool = True,
     ) -> None:
         self.settings = settings
         self.store = store or IncidentStore(
@@ -54,10 +55,12 @@ class AlertBridge:
             retries=settings.dispatch_retries,
         )
         self.max_retry_attempts = max(1, max_retry_attempts)
+        self.live_session_only = live_session_only
         self._dispatch_queue: queue.PriorityQueue[_QueuedDispatch] = queue.PriorityQueue(maxsize=128)
         self._seq_counter = itertools.count()
         self._pending_escalations: dict[str, _QueuedDispatch] = {}
         self._in_flight_incidents: set[str] = set()
+        self._session_incident_ids: set[str] = set()
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
         self._last_health_at = 0.0
@@ -74,7 +77,22 @@ class AlertBridge:
         self._worker = threading.Thread(target=self._run_loop, name="nexguard-alert-bridge", daemon=True)
         self._worker.start()
 
-    def stop(self) -> None:
+    def drain(self, timeout: float = 4.0) -> None:
+        """Wait briefly for live-session queued or in-flight dispatches when connected."""
+        if self._worker is None or not self._worker.is_alive():
+            return
+        deadline = time.monotonic() + max(0.0, timeout)
+        while time.monotonic() < deadline:
+            with self._lock:
+                in_flight = bool(self._in_flight_incidents)
+            if self._dispatch_queue.empty() and not in_flight:
+                break
+            if not self.settings.test_mode and self.whatsapp_status_label() != "CONNECTED":
+                break
+            time.sleep(0.05)
+
+    def stop(self, drain_timeout: float = 4.0) -> None:
+        self.drain(timeout=drain_timeout)
         self._stop.set()
         if self._worker is not None and self._worker.is_alive():
             self._worker.join(timeout=2.0)
@@ -144,6 +162,8 @@ class AlertBridge:
         inc_in = IncidentCreate(**payload)
         routed_target = self.routing_for_severity(inc_in.severity)
         record, created = self.store.create_or_dedup(inc_in, initial_recipient=routed_target)
+        with self._lock:
+            self._session_incident_ids.add(record.incident_id)
         if created:
             if routed_target is None:
                 recorded = self.store.record_dispatch_attempt(
@@ -178,6 +198,8 @@ class AlertBridge:
         rec = self.store.get(incident_id)
         if rec is None:
             return None
+        with self._lock:
+            self._session_incident_ids.add(incident_id)
         if target_severity in rec.dispatched_severities or dispatch_key in self._pending_escalations:
             return rec
 
@@ -242,10 +264,7 @@ class AlertBridge:
                 self._dispatch_item(esc_item)
                 handled += 1
 
-            pending_recs = sorted(
-                self.store.list_pending_or_failed(),
-                key=lambda r: (severity_priority(r.severity), r.created_at),
-            )
+            pending_recs = self._session_pending_records()
             for rec in pending_recs:
                 if self._stop.is_set():
                     break
@@ -270,9 +289,22 @@ class AlertBridge:
                 # Skip superseded or already-dispatched intermediate escalations
                 self._pending_escalations.pop(item.dispatch_key or "", None)
                 return
-            resolved_target = self.routing_for_severity(item.target_severity or record.severity)
+            target_sev = str(item.target_severity or record.severity).upper()
+            resolved_target = self.routing_for_severity(target_sev)
+            esc_snapshot = record.snapshot_path
+            for esc_entry in reversed(record.escalation_history):
+                if str(esc_entry.get("severity", "")).upper() == target_sev and esc_entry.get("snapshot_path"):
+                    esc_snapshot = str(esc_entry["snapshot_path"])
+                    break
+            dispatch_record = record.model_copy(
+                update={
+                    "severity": target_sev,
+                    "routed_recipient": resolved_target,
+                    "snapshot_path": esc_snapshot,
+                }
+            )
             outcome = self.client.dispatch_incident(
-                record,
+                dispatch_record,
                 is_escalation=True,
                 previous_severity=item.previous_severity,
                 dispatch_key=item.dispatch_key,
@@ -359,6 +391,16 @@ class AlertBridge:
             outcome.detail,
         )
 
+    def _session_pending_records(self) -> list[IncidentRecord]:
+        with self._lock:
+            allowed_ids = set(self._session_incident_ids)
+        recs = [
+            r
+            for r in self.store.list_pending_or_failed()
+            if (not self.live_session_only or r.incident_id in allowed_ids)
+        ]
+        return sorted(recs, key=lambda r: (severity_priority(r.severity), r.created_at))
+
     def _run_loop(self) -> None:
         while not self._stop.is_set():
             now = time.monotonic()
@@ -380,10 +422,7 @@ class AlertBridge:
                 if attempts < self.max_retry_attempts and now >= next_at:
                     self._dispatch_item(esc_item)
 
-            pending_recs = sorted(
-                self.store.list_pending_or_failed(),
-                key=lambda r: (severity_priority(r.severity), r.created_at),
-            )
+            pending_recs = self._session_pending_records()
             for rec in pending_recs:
                 if self._stop.is_set():
                     break

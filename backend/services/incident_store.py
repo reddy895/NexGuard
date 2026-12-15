@@ -10,6 +10,15 @@ from pathlib import Path
 
 from backend.schemas.incident import DispatchAttempt, IncidentCreate, IncidentRecord
 
+_SEVERITY_ORDER = {
+    "UNKNOWN": 0,
+    "SUSPECTED": 0,
+    "LOW": 1,
+    "MODERATE": 2,
+    "HIGH": 3,
+    "CRITICAL": 4,
+}
+
 
 class IncidentStore:
     """Thread-safe file-backed incident repository under storage/incidents/."""
@@ -131,10 +140,21 @@ class IncidentStore:
                     "attempted_at": now_iso,
                 }
             )
+            already_escalated_higher = _SEVERITY_ORDER.get(record.severity, 0) > _SEVERITY_ORDER.get(eff_sev, 0)
+            next_recipient = (
+                record.routed_recipient
+                if already_escalated_higher
+                else (eff_recipient if status != "review_required" else None)
+            )
+            next_status = (
+                record.dispatch_status
+                if already_escalated_higher
+                else (status if not is_escalation else (record.dispatch_status if status == "failed" else status))
+            )
             updated = record.model_copy(
                 update={
-                    "dispatch_status": status if not is_escalation else (record.dispatch_status if status == "failed" else status),
-                    "routed_recipient": eff_recipient if status != "review_required" else None,
+                    "dispatch_status": next_status,
+                    "routed_recipient": next_recipient,
                     "dispatch_attempts": attempts,
                     "dispatched_severities": disp_sevs,
                     "recipient_history": rec_history,

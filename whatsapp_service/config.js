@@ -88,15 +88,15 @@ function resolveSeverityRouting(severity, config = {}, options = {}) {
   }
 
   let fieldName = route.envKey;
-  let preferred = (config && config[route.configField])
+  const tierConfigured = (config && config[route.configField])
     || (config && config.severityTargets && config.severityTargets[route.tier])
-    || (config && config.target)
     || '';
+  let preferred = tierConfigured || (config && config.target) || '';
 
   if (options.isDemo && options.demoTarget) {
     preferred = options.demoTarget;
     fieldName = 'WHATSAPP_DEMO_TARGET';
-  } else if (options.explicitTarget) {
+  } else if (options.explicitTarget && !tierConfigured) {
     preferred = options.explicitTarget;
     fieldName = 'INCIDENT_TARGET';
   }

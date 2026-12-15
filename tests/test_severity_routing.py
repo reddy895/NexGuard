@@ -396,3 +396,133 @@ def test_demo_involved_track_selector_prefers_moving_truck_over_stationary_car_a
     assert eng_low.incident_manager.primary_active_incident() is inc
 
 
+def test_escalation_race_routes_high_to_high_target_and_live_session_ignores_old_disk_incidents(tmp_path: Path) -> None:
+    import threading
+    from backend.schemas.incident import IncidentCreate
+    from backend.services.incident_store import IncidentStore
+    from backend.services.whatsapp_client import DispatchOutcome
+
+    snap_old = tmp_path / "snapshots/old_yesterday.jpg"
+    snap_live = tmp_path / "snapshots/live_upload.jpg"
+    snap_esc = tmp_path / "snapshots/live_upload_esc_high.jpg"
+    snap_old.parent.mkdir(parents=True, exist_ok=True)
+    for sp in (snap_old, snap_live, snap_esc):
+        cv2.imwrite(str(sp), np.full((64, 64, 3), 160, dtype=np.uint8))
+
+    settings = Settings(
+        camera_id="CAM-01",
+        camera_location="Outer Ring Road",
+        storage_dir=tmp_path / "storage",
+        incidents_dir=tmp_path / "storage/incidents",
+        snapshots_dir=tmp_path / "snapshots",
+        logs_dir=tmp_path / "logs",
+        whatsapp_low_target="919380844493",
+        whatsapp_moderate_target="919448186093",
+        whatsapp_high_target="919591152862",
+        test_mode=False,
+    )
+
+    # Pre-seed an abandoned failed incident from an earlier session on disk
+    pre_store = IncidentStore(
+        incidents_dir=settings.incidents_dir,
+        counter_path=settings.storage_dir / "incident_counter.json",
+        cooldown_seconds=60.0,
+    )
+    stale_rec, created = pre_store.create_or_dedup(
+        IncidentCreate(
+            camera_id="CAM-01",
+            camera_location="Outer Ring Road",
+            confidence=0.88,
+            involved_track_ids=[9],
+            severity="LOW",
+            severity_level=1,
+            snapshot_path=str(snap_old),
+            timestamp="2026-12-14 10:00:00",
+        ),
+        initial_recipient="919380844493",
+    )
+    assert created is True
+    pre_store.record_dispatch_attempt(
+        stale_rec.incident_id,
+        status="failed",
+        detail="Offline yesterday",
+        severity="LOW",
+        target_recipient="919380844493",
+    )
+
+    # Now simulate a live uploaded-video session where MODERATE HTTP POST is in-flight while HIGH escalates
+    sent_calls: list[tuple[str, str, str | None, str]] = []
+    mod_in_flight = threading.Event()
+    allow_mod_finish = threading.Event()
+
+    class _RaceClient(WhatsAppIpcClient):
+        def check_health(self):
+            return {"status": "ok", "whatsapp_state": "READY", "ready": True}
+
+        def dispatch_incident(self, record: IncidentRecord, *, is_escalation: bool = False, previous_severity: str | None = None, dispatch_key: str | None = None, target: str | None = None) -> DispatchOutcome:
+            resolved = target or record.routed_recipient
+            if record.severity == "MODERATE" and not is_escalation:
+                mod_in_flight.set()
+                allow_mod_finish.wait(timeout=3.0)
+            sent_calls.append((record.incident_id, record.severity, resolved, record.snapshot_path))
+            return DispatchOutcome(
+                status="sent",
+                detail="ok",
+                message_id=f"msg-{len(sent_calls)}",
+                ack=1,
+                target_recipient=resolved,
+            )
+
+    bridge = AlertBridge(settings=settings, client=_RaceClient())
+    bridge.start()
+    try:
+        live_rec = bridge.submit_incident(
+            {
+                "camera_id": "CAM-01",
+                "camera_location": "Outer Ring Road",
+                "confidence": 0.72,
+                "involved_track_ids": [2, 4],
+                "severity": "MODERATE",
+                "severity_level": 2,
+                "snapshot_path": str(snap_live),
+                "timestamp": "2026-12-15 19:45:00",
+            }
+        )
+        assert live_rec.incident_id == "NG-00002"
+        assert mod_in_flight.wait(timeout=3.0)
+
+        # Escalate to HIGH while initial MODERATE dispatch is still awaiting WhatsApp ack
+        bridge.submit_escalation(
+            live_rec.incident_id,
+            {
+                "previous_severity": "MODERATE",
+                "severity": "HIGH",
+                "severity_level": 3,
+                "severity_confidence": 0.86,
+                "damage_assessment": "UNKNOWN",
+                "damage_confidence": 0.0,
+                "recommended_action": "Dispatch emergency units.",
+                "snapshot_path": str(snap_esc),
+            },
+        )
+        allow_mod_finish.set()
+        bridge.drain(timeout=4.0)
+        # Also explicitly trigger retry sweep; old NG-00001 on disk MUST NEVER be dispatched
+        bridge.process_once(retry_pending=True)
+    finally:
+        bridge.stop()
+
+    assert [c[0] for c in sent_calls] == ["NG-00002", "NG-00002"]
+    assert sent_calls[0] == ("NG-00002", "MODERATE", "919448186093", str(snap_live))
+    assert sent_calls[1] == ("NG-00002", "HIGH", "919591152862", str(snap_esc))
+
+    final_live = bridge.store.get("NG-00002")
+    assert final_live is not None
+    assert final_live.routed_recipient == "919591152862"
+    stale_after = bridge.store.get("NG-00001")
+    assert stale_after is not None
+    assert stale_after.dispatch_status == "failed"
+    assert len(stale_after.dispatch_attempts) == 1
+
+
+

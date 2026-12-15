@@ -406,4 +406,51 @@ test('Demo scenarios dispatch live to LOW, MODERATE, and HIGH recipients when pr
   }
 });
 
+test('EmergencyDispatcher routes HIGH severity to WHATSAPP_HIGH_TARGET even if payload carries a stale moderate target', async () => {
+  const { base, config } = makeTempSeverityConfig();
+  const sentCalls = [];
+  const dispatcher = new EmergencyDispatcher({
+    config,
+    sessionManager: { state: 'READY', ready: true, authenticated: true },
+    transport: {
+      async sendAlert(args) {
+        sentCalls.push({ digits: args.digits, chatId: args.chatId });
+        return {
+          provider: 'mock-authorized-test',
+          recipient_chat_id: args.chatId,
+          message_id: 'high-override-guard-1',
+          ack: 1,
+          delivery_confirmed: true,
+          dispatch_status: 'DELIVERED',
+        };
+      },
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+
+  try {
+    const res = await dispatcher.dispatch(
+      {
+        incident_id: 'NG-STALE-TGT',
+        severity: 'HIGH',
+        previous_severity: 'MODERATE',
+        is_escalation: true,
+        dispatch_key: 'NG-STALE-TGT:ESCALATION:HIGH',
+        target: '919448186093', // stale MODERATE target must never divert HIGH alert
+        confidence: 0.89,
+        camera_id: 'CAM-01',
+        camera_location: 'Main Road Junction',
+        timestamp: '2026-12-15 19:45:00',
+      },
+      { imageBuffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }
+    );
+    assert.equal(res.status, 'sent');
+    assert.equal(res.recipient, '919591152862');
+    assert.equal(sentCalls.length, 1);
+    assert.equal(sentCalls[0].digits, '919591152862');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 
