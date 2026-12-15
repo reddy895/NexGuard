@@ -20,8 +20,8 @@ MENU_BANNER = """========================================
 ========================================
 
 [1] LOW — Minor Collision
-[2] MODERATE — Significant Vehicle Collision
-[3] HIGH — Severe Accident with Apparent Injuries
+[2] MODERATE — Road Collision
+[3] HIGH — Multi-Vehicle Road Accident
 [4] LIVE CCTV
 [5] UPLOAD VIDEO
 [6] EXIT
