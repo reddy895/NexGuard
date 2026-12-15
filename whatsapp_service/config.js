@@ -58,23 +58,27 @@ function validateRecipient(target, fieldName = 'WHATSAPP_TARGET') {
   };
 }
 
+function routeSpecForSeverity(normSeverity) {
+  switch (normSeverity) {
+    case 'LOW':
+      return SEVERITY_ROUTING_TABLE.LOW;
+    case 'MODERATE':
+      return SEVERITY_ROUTING_TABLE.MODERATE;
+    case 'HIGH':
+    case 'CRITICAL':
+      return SEVERITY_ROUTING_TABLE.HIGH;
+    default:
+      return null;
+  }
+}
+
 function resolveSeverityRouting(severity, config = {}, options = {}) {
   const normSeverity = String(severity == null ? '' : severity).trim().toUpperCase() || 'UNKNOWN';
-  if (normSeverity === 'UNKNOWN' || normSeverity === 'SUSPECTED') {
-    return {
-      routable: false,
-      tier: 'UNKNOWN',
-      severity: normSeverity,
-      target: '',
-      targetDisplay: '',
-      fieldName: null,
-      validation: { valid: false, reason: `Severity ${normSeverity} is held for review and not routed to an emergency contact.` },
-      reason: `Severity ${normSeverity} is not automatically classified or routed as a confirmed accident; recorded for review.`,
-    };
-  }
-
-  const route = SEVERITY_ROUTING_TABLE[normSeverity];
+  const route = routeSpecForSeverity(normSeverity);
   if (!route) {
+    const reason = (normSeverity === 'UNKNOWN' || normSeverity === 'SUSPECTED')
+      ? `Severity ${normSeverity} is not automatically classified or routed as a confirmed accident; recorded for review.`
+      : `Unsupported severity ${normSeverity}; recorded for review without guessing or broadcasting.`;
     return {
       routable: false,
       tier: 'UNKNOWN',
@@ -82,8 +86,8 @@ function resolveSeverityRouting(severity, config = {}, options = {}) {
       target: '',
       targetDisplay: '',
       fieldName: null,
-      validation: { valid: false, reason: `Unsupported severity ${normSeverity}; recorded for review.` },
-      reason: `Unsupported severity ${normSeverity}; recorded for review without automatic emergency dispatch.`,
+      validation: { valid: false, reason },
+      reason,
     };
   }
 

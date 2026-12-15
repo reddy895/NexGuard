@@ -110,6 +110,7 @@ def run_surveillance_session(
                 print(json.dumps(engine.gt_evaluator.summary_dict(), indent=2))
             if engine.next_action == "select_new" and not headless:
                 bridge.drain(timeout=3.0)
+                bridge.reset_session_dedup()
                 try:
                     current = prompt_input_source(default_camera_source=settings.camera_source)
                     continue

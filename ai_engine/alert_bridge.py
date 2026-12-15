@@ -29,6 +29,7 @@ class _QueuedDispatch:
     previous_severity: str | None = field(default=None, compare=False)
     target_severity: str | None = field(default=None, compare=False)
     dispatch_key: str | None = field(default=None, compare=False)
+    ready_at: float = field(default=0.0, compare=False)
 
 
 class AlertBridge:
@@ -41,6 +42,7 @@ class AlertBridge:
         client: WhatsAppIpcClient | None = None,
         max_retry_attempts: int = 8,
         live_session_only: bool = True,
+        severity_settle_seconds: float = 2.0,
     ) -> None:
         self.settings = settings
         self.store = store or IncidentStore(
@@ -56,11 +58,14 @@ class AlertBridge:
         )
         self.max_retry_attempts = max(1, max_retry_attempts)
         self.live_session_only = live_session_only
+        self.severity_settle_seconds = max(0.0, float(severity_settle_seconds))
         self._dispatch_queue: queue.PriorityQueue[_QueuedDispatch] = queue.PriorityQueue(maxsize=128)
         self._seq_counter = itertools.count()
         self._pending_escalations: dict[str, _QueuedDispatch] = {}
+        self._settling_incidents: dict[str, _QueuedDispatch] = {}
         self._in_flight_incidents: set[str] = set()
         self._session_incident_ids: set[str] = set()
+        self._draining = threading.Event()
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
         self._last_health_at = 0.0
@@ -81,15 +86,24 @@ class AlertBridge:
         """Wait briefly for live-session queued or in-flight dispatches when connected."""
         if self._worker is None or not self._worker.is_alive():
             return
-        deadline = time.monotonic() + max(0.0, timeout)
-        while time.monotonic() < deadline:
-            with self._lock:
-                in_flight = bool(self._in_flight_incidents)
-            if self._dispatch_queue.empty() and not in_flight:
-                break
-            if not self.settings.test_mode and self.whatsapp_status_label() != "CONNECTED":
-                break
-            time.sleep(0.05)
+        self._draining.set()
+        try:
+            deadline = time.monotonic() + max(0.0, timeout)
+            while time.monotonic() < deadline:
+                with self._lock:
+                    in_flight = bool(self._in_flight_incidents)
+                    settling = bool(self._settling_incidents)
+                if self._dispatch_queue.empty() and not settling and not in_flight:
+                    break
+                if not self.settings.test_mode and self.whatsapp_status_label() != "CONNECTED":
+                    break
+                time.sleep(0.05)
+        finally:
+            self._draining.clear()
+
+    def reset_session_dedup(self) -> None:
+        """Clear per-camera incident cooldown cache when switching to a separate scenario or video."""
+        self.store.clear_cooldowns()
 
     def stop(self, drain_timeout: float = 4.0) -> None:
         self.drain(timeout=drain_timeout)
@@ -179,6 +193,7 @@ class AlertBridge:
                 seq=next(self._seq_counter),
                 incident_id=record.incident_id,
                 target_severity=record.severity,
+                ready_at=time.monotonic() + self.severity_settle_seconds,
             )
             try:
                 self._dispatch_queue.put_nowait(item)
@@ -244,6 +259,13 @@ class AlertBridge:
     def process_once(self, retry_pending: bool = True, ignore_backoff: bool = True) -> int:
         """Process queued incident dispatches (HIGH/CRITICAL first) and pending retries. Returns count handled."""
         handled = 0
+        with self._lock:
+            settled_pending = list(self._settling_incidents.values())
+            self._settling_incidents.clear()
+        for item in sorted(settled_pending):
+            self._dispatch_item(item)
+            handled += 1
+
         while not self._dispatch_queue.empty():
             try:
                 item = self._dispatch_queue.get_nowait()
@@ -383,7 +405,7 @@ class AlertBridge:
             self._retry_backoff[incident_id] = (attempts, time.monotonic() + delay)
 
         logger.info(
-            "Dispatch attempt for %s (severity=%s, target=%s) -> status=%s (%s)",
+            "Dispatch attempt for incident=%s final_severity=%s selected_recipient=%s -> status=%s (%s)",
             incident_id,
             record.severity,
             getattr(outcome, "target_recipient", None) or resolved_target,
@@ -394,12 +416,25 @@ class AlertBridge:
     def _session_pending_records(self) -> list[IncidentRecord]:
         with self._lock:
             allowed_ids = set(self._session_incident_ids)
+            settling_ids = set(self._settling_incidents.keys())
         recs = [
             r
             for r in self.store.list_pending_or_failed()
-            if (not self.live_session_only or r.incident_id in allowed_ids)
+            if (not self.live_session_only or r.incident_id in allowed_ids) and r.incident_id not in settling_ids
         ]
         return sorted(recs, key=lambda r: (severity_priority(r.severity), r.created_at))
+
+    def _flush_ready_settling(self, force: bool = False) -> None:
+        now = time.monotonic()
+        ready_items: list[_QueuedDispatch] = []
+        with self._lock:
+            for inc_id, item in list(self._settling_incidents.items()):
+                if force or now >= item.ready_at:
+                    ready_items.append(self._settling_incidents.pop(inc_id))
+        for item in sorted(ready_items):
+            if self._stop.is_set():
+                break
+            self._dispatch_item(item)
 
     def _run_loop(self) -> None:
         while not self._stop.is_set():
@@ -409,10 +444,16 @@ class AlertBridge:
                 self._last_health_at = now
 
             try:
-                item = self._dispatch_queue.get(timeout=0.4)
-                self._dispatch_item(item)
+                item = self._dispatch_queue.get(timeout=0.25)
+                if not item.is_escalation and not self._draining.is_set() and time.monotonic() < item.ready_at:
+                    with self._lock:
+                        self._settling_incidents[item.incident_id] = item
+                else:
+                    self._dispatch_item(item)
             except queue.Empty:
                 pass
+
+            self._flush_ready_settling(force=self._draining.is_set())
 
             now = time.monotonic()
             for dispatch_key, esc_item in list(self._pending_escalations.items()):

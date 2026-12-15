@@ -508,6 +508,9 @@ class EmergencyDispatcher {
     const messageText = formatIncidentMessage(incident);
     const targetOverride = routing.target;
     const recipient = routing.validation;
+    if (!targetOverride || /[,;\s]/.test(String(targetOverride))) {
+      throw new DispatchError(`Invalid single-recipient routing target for ${id}`, 'INVALID_RECIPIENT', 400);
+    }
 
     if (isDemo && !this.config.demoAllowLive && !this.config.demoTarget) {
       const reason = 'Judge demo safe dispatcher (WHATSAPP_DEMO_ALLOW_LIVE=false)';
@@ -684,7 +687,9 @@ class EmergencyDispatcher {
         messageId: result.message_id,
       });
       this._appendLog(record);
-      this.logger.info(`[WHATSAPP] Emergency alert ${record.dispatch_status} for ${id} (${sev} -> ${routing.targetDisplay}, msg_id=${result.message_id})`);
+      this.logger.info(
+        `[WHATSAPP] Incident=${id} final_severity=${sev} selected_recipient=${routing.targetDisplay} dispatch_status=${record.dispatch_status} msg_id=${result.message_id}`
+      );
       return record;
     } catch (err) {
       const permanent = err.code === 'UNREGISTERED_RECIPIENT' || err.code === 'MISSING_EVIDENCE_IMAGE';

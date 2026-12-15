@@ -230,3 +230,11 @@ class IncidentStore:
     def list_pending_or_failed(self) -> list[IncidentRecord]:
         return [r for r in self.list_all() if r.dispatch_status in {"pending", "failed"}]
 
+    def clear_cooldowns(self, camera_id: str | None = None) -> None:
+        """Reset in-memory cooldown cache when switching between isolated demo scenarios or sources."""
+        with self._lock:
+            if camera_id is None:
+                self._recent_by_camera.clear()
+            else:
+                self._recent_by_camera.pop(camera_id, None)
+
