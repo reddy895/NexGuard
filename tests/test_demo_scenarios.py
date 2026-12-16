@@ -143,3 +143,20 @@ def test_ground_truth_evaluator_reports_disagreement_honestly(tmp_path: Path) ->
     assert snap.ai_severity == "UNKNOWN"
     assert snap.agreement_status == "DISAGREEMENT"
     assert ev.summary_dict()["footage_type"] == "REAL"
+
+
+def test_real_demo_choices_map_to_distinct_files_and_severities() -> None:
+    """Verify menu choices 1/2/3 map cleanly to isolated video assets and severity labels."""
+    scenarios = load_demo_metadata(DEFAULT_METADATA_PATH)
+    assert set(scenarios.keys()) == {"low", "moderate", "high"}
+
+    chosen = [get_scenario_by_choice(c, DEFAULT_METADATA_PATH) for c in ("1", "2", "3")]
+    assert [s.video_path.name for s in chosen] == [
+        "low_accident.mp4",
+        "moderate_accident.mp4",
+        "high_multi_vehicle_accident.mp4",
+    ]
+    assert [s.expected_severity for s in chosen] == ["LOW", "MODERATE", "HIGH"]
+    assert len({s.scenario_id for s in chosen}) == 3
+    assert len({s.video_path.resolve() for s in chosen}) == 3
+    assert all(s.video_path.is_file() and bool(s.source_license.strip()) for s in chosen)

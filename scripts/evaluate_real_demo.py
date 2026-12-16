@@ -1,7 +1,7 @@
 """Real-footage AI evaluation script for NexGuard 2.0 realistic CCTV demo clips.
 
 Evaluates `demo_videos/low_accident.mp4`, `demo_videos/moderate_accident.mp4`,
-`demo_videos/high_accident.mp4`, and `data/samples/traffic.mp4` strictly using
+`demo_videos/high_multi_vehicle_accident.mp4`, and `data/samples/traffic.mp4` strictly using
 real YOLO + ByteTrack + Spatial/Temporal/Kinematic AI predictions without any
 scripted fallback triggers.
 """
