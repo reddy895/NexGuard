@@ -23,11 +23,11 @@ python main.py
 
 Menu options:
 
-- `[1] LOW SEVERITY ACCIDENT` — Auto-loads `demo_videos/low_accident.mp4` (`CC BY 3.0`) in fullscreen Judge Demo mode.
-- `[2] MODERATE SEVERITY ACCIDENT` — Auto-loads `demo_videos/moderate_accident.mp4` (`Public domain`) in fullscreen Judge Demo mode.
-- `[3] HIGH SEVERITY ACCIDENT` — Auto-loads `demo_videos/high_accident.mp4` (`Public domain`) in fullscreen Judge Demo mode.
+- `[1] LOW — Minor Collision` — Auto-loads `demo_videos/low_accident.mp4` (`Public domain`) in fullscreen Judge Demo mode.
+- `[2] MODERATE — Road Collision` — Auto-loads `demo_videos/moderate_accident.mp4` (`Public domain`) in fullscreen Judge Demo mode.
+- `[3] HIGH — Multi-Vehicle Road Accident` — Auto-loads `demo_videos/high_multi_vehicle_accident.mp4` (`Public domain`) in fullscreen Judge Demo mode.
 - `[4] LIVE CCTV` — Prompts for camera index (`0`) or RTSP URL in AI Evaluation mode.
-- `[5] UPLOAD CUSTOM VIDEO` — Opens graphical file picker (with terminal path fallback).
+- `[5] UPLOAD VIDEO` — Opens graphical file picker (with terminal path fallback).
 - `[6] EXIT` — Exits cleanly.
 
 Direct CLI shortcuts:

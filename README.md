@@ -47,8 +47,12 @@ python main.py
 ```
 
 Choose:
-- `[1] Live CCTV / Webcam` (webcam index e.g. `0` or `rtsp://...`)
-- `[2] Upload Video` (`.mp4`, `.avi`, `.mov`, `.mkv`, `.webm` via GUI picker or terminal path)
+- `[1] LOW — Minor Collision` (auto-loads `demo_videos/low_accident.mp4`)
+- `[2] MODERATE — Road Collision` (auto-loads `demo_videos/moderate_accident.mp4`)
+- `[3] HIGH — Multi-Vehicle Road Accident` (auto-loads `demo_videos/high_multi_vehicle_accident.mp4`)
+- `[4] LIVE CCTV` (webcam index e.g. `0` or `rtsp://...`)
+- `[5] UPLOAD VIDEO` (`.mp4`, `.avi`, `.mov`, `.mkv`, `.webm` via GUI picker or terminal path)
+- `[6] EXIT`
 
 ### OpenCV Window Keyboard Controls
 - `F` — Toggle Fullscreen / Maximized Window
